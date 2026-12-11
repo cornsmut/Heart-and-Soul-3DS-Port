@@ -59,7 +59,7 @@ The full chain of credits, including every Heart & Soul developer, is in [`CREDI
 
 ## AI disclosure
 
-Heart & Soul's team is open about their use of AI, and this port is too. **AI was used to create this port**: much of its code, tools and the builder were written with Anthropic's Claude (Claude Code), directed, reviewed and tested on real hardware by Cornsmut. The painted battle backgrounds were extended by Cornsmut with Midjourney, an AI image generator. The widened map edges were laid out by Cornsmut from the game's own tiles. The title screen says that AI was used as well.
+**AI was used to create this port**: much of its code, tools and the builder were written with Anthropic's Claude (Claude Code), directed, reviewed and tested on real hardware by Cornsmut. The painted battle backgrounds were extended by Cornsmut with Midjourney, an AI image generator. The widened map edges were laid out by Cornsmut from the game's own tiles. The title screen says that AI was used as well.
 
 ## Licences
 
