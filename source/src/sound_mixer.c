@@ -324,7 +324,7 @@ static inline void GenerateAudio(struct SoundMixerState *mixer, struct MixerSour
 
         sf16 b = current[0];
         sf16 m = current[1] - b;
-        /* hns796 (Cesar: pops in the New Bark music, New 3DS XL): at a wave's
+        /* hns796 (Cornsmut: pops in the New Bark music, New 3DS XL): at a wave's
          * last sample the next sample is the loop's first (a loop) or the last
          * one held (a one-shot), not wav->data[size], the byte after the wave:
          * the voice slid towards it for a few output samples at every loop's

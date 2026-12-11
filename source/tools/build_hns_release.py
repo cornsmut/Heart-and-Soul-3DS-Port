@@ -267,7 +267,7 @@ def main() -> int:
     rcb = PORT / "dist" / RCB_NAME
     run([args.python, ROOT / "tools" / "recipe_to_rcb.py", "--recipe", recipe, "--out", rcb])
 
-    # The release ZIP and its folder (Cesar, 12-10; the version is in README.txt).
+    # The release ZIP and its folder (Cornsmut, 12-10; the version is in README.txt).
     # With the Windows builder it is the builder's package: the .exe and payload/.
     name = "HnS3ds-Builder" if args.windows_builder else "HnS3ds"
     out = DIST / name

@@ -266,7 +266,7 @@ const CtrExtra gCtrExtras[] =
 #ifdef POKEMON_HNS
     /* Heart & Soul's own options menu, whose BATTLE OPTIONS and SOUND pages
      * (fast intro, battle UI, terrain, run prompt, music...) the grid of
-     * SETTINGS does not have. hns797 (Cesar): with GB SOUNDS on SETTINGS'
+     * SETTINGS does not have. hns797 (Cornsmut): with GB SOUNDS on SETTINGS'
      * first screen, after the fixed grid (3ds_bottom_ui.c, ExtraAtSub). */
     {CTR_EXTRAS_SCREEN(CTR_EXTRAS_OPTIONS, 0), CTR_TEXT("GAME OPTIONS", "OPCIONES JUEGO", "OPTIONS JEU", "OPZIONI GIOCO"), "hns_options", 0, 0, sGameOptionsText, CtrExtras_OpenGameOptions, NULL, NULL},
     {CTR_EXTRAS_SCREEN(CTR_EXTRAS_OPTIONS, 0), CTR_TEXT("GB SOUNDS", "SONIDO GB", "SONS GB", "SUONI GB"), "gb_sounds", 0, 0, NULL, NULL, GbSoundsStep, GbSoundsText},

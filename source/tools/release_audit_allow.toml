@@ -24,7 +24,7 @@ paths = [
     "HnS3ds-Builder/payload/HnS3ds.3dsx",
     # The same file at the top of a release without the PC builder (2.4.6 on).
     "HnS3DS-v*/HnS3DS.3dsx",
-    # The same, from 0.8.0 on: the release named HnS3ds (Cesar, 12-10).
+    # The same, from 0.8.0 on: the release named HnS3ds (Cornsmut, 12-10).
     "HnS3ds/HnS3ds.3dsx",
     # The Windows builder (builder/go, Go standard library only).
     "HnS3DS-v*/HnS3DS Builder.exe",

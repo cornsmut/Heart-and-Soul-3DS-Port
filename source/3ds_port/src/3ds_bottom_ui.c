@@ -3028,7 +3028,7 @@ static const CtrExtra *PageExtra(unsigned page, unsigned row)
     return NULL;
 }
 
-/* hns797 (Cesar: GAME OPTIONS and GB SOUNDS on SETTINGS' first page): the
+/* hns797 (Cornsmut: GAME OPTIONS and GB SOUNDS on SETTINGS' first page): the
  * SETTINGS tab's first screen is the fixed grid, and the extras placed on
  * that screen (CTR_EXTRAS_SCREEN(CTR_EXTRAS_OPTIONS, 0)) fill the cells after
  * it, from OPTION_SHOWN on. The extra on cell `row` of `page`'s screen
