@@ -5,7 +5,7 @@ An unofficial, native Nintendo 3DS port of [Pokémon Heart & Soul](https://githu
 It is built on [Pokémon Emerald 3DS](https://github.com/ZallaxDev/pokeemerald-3Ds-dualscreen) by Zallax and the Emerald 3DS team. **This is a fork of Heart & Soul, not the original game.**
 
 > [!IMPORTANT]
-> This repository and its releases **do not contain the game**. You install the CIA, put **your own** Pokémon Heart & Soul 2.0.6 ROM on the SD card, and the game makes its data from that ROM on your 3DS the first time it starts. Please don't share ROMs, or data or CIAs made from them, here.
+> This repository and its releases **do not contain the game**. You install the CIA, put **your own** Pokémon Heart & Soul 2.0.6 ROM on the SD card, and the game makes its data from that ROM on your 3DS the first time it starts.
 
 ## Features
 
