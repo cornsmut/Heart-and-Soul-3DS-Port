@@ -1,4 +1,4 @@
-# Heart & Soul 3DS 2.4.6
+# Heart & Soul 3DS 0.8.0
 
 The first public release of Heart & Soul 3DS, an unofficial native Nintendo 3DS port of Pokémon Heart & Soul 2.0.6 that uses both screens.
 
@@ -7,16 +7,24 @@ The first public release of Heart & Soul 3DS, an unofficial native Nintendo 3DS 
 
 ## Download
 
-**`HnS3DS-v2.4.6-hns808.zip`** (attached below)
-SHA-256: `7214943acb2bc67cd3f0f9738ab19c74b5f51d0ab4949fcb20059bd1ad5b9a74`
+Attached below:
 
-The ZIP holds `HnS3DS.cia`, `HnS3DS.3dsx` with its `.smdh` for the Homebrew Launcher, `README.txt`, `CREDITS-3DS.md` and the `LICENSES` folder. There is no PC builder: the console makes the data itself.
+| File | What it is | SHA-256 |
+|---|---|---|
+| `HnS3ds.cia` | the game, to install with FBI | `8d88c3b1fe13ffbc82688cd4b23b0c10282c06f675d478cea7194ed5a5937c71` |
+| `HnS3ds.3dsx` | the same game for the Homebrew Launcher | `769b84c72b71af6589c2ec213cc8611cdd8fbe8f826efeded6777346c1b6bb94` |
+| `HnS3ds.smdh` | the `.3dsx`'s icon and title, for older Homebrew Launchers | `b7bb506a868956f81102862dbd9bd469399d8f3878482b18729ad87399f0b274` |
+| `HnS3ds-Builder.zip` | optional: `HnS3ds Builder.exe` for Windows, which makes a CIA with the game's data already inside from your ROM (see below) | `c57306c5e918ee5b77d887cadd5730f4c8ebd484d9a7295147d850cd20628e0c` |
+
+The credits and licences are in this repository.
+
+**Windows builder (optional, not yet tried on Windows):** extract `HnS3ds-Builder.zip`, then drag your ROM onto `HnS3ds Builder.exe` (or double-click it and choose the ROM). It writes `HnS3ds.cia` next to the ROM with the game's data already inside, so the first start has nothing to make and the ROM doesn't need to be on the SD card. That CIA is about 56 MB and is made from your ROM, so keep it to yourself. Windows may warn about an unknown publisher the first time: choose "More info", then "Run anyway".
 
 ## How to install
 
-1. Extract the ZIP and copy `HnS3DS.cia` to your SD card.
+1. Download `HnS3ds.cia` and copy it to your SD card.
 2. Put your ROM (the `.gba` file, any name) in `/3ds/hns3ds/` on the SD card.
-3. Install `HnS3DS.cia` with FBI (custom firmware needed) and start the game from the HOME Menu.
+3. Install `HnS3ds.cia` with FBI (custom firmware needed) and start the game from the HOME Menu.
 4. The first start makes the game's data from the ROM, with a progress bar, then starts the game. This happens once per release.
 
 The ROM is only read, never changed or sent anywhere. To update, install the new CIA over the old one with the ROM still on the card. Your save is kept.
@@ -35,8 +43,8 @@ The ROM is only read, never changed or sent anywhere. To update, install the new
 
 ## Tested on
 
-- **Old 3DS XL, hns808 (this release):** a clean first start (the data made from the ROM), and about 17 minutes of the field, menus and battles with the 3D slider down: the ENHANCEMENTS page without the weather options, and the bottom screen's two buffers outside battles. Earlier, on hns802: another clean first start (the data made from the ROM in under a minute), a new game, battles and the field with the slider down and up, sound and Pokémon cries, the SETTINGS page with the D-pad, and speech scenes.
-- **New 3DS XL, hns808 (this release):** about 15 minutes of the field, menus and battles, with DYNAMIC WEATHER offered and FORCE WEATHER gone.
+- **Old 3DS XL, hns808 (the same game as 0.8.0):** a clean first start (the data made from the ROM), and about 17 minutes of the field, menus and battles with the 3D slider down: the ENHANCEMENTS page without the weather options, and the bottom screen's two buffers outside battles. Earlier, on hns802: another clean first start (the data made from the ROM in under a minute), a new game, battles and the field with the slider down and up, sound and Pokémon cries, the SETTINGS page with the D-pad, and speech scenes.
+- **New 3DS XL, hns808 (the same game as 0.8.0):** about 15 minutes of the field, menus and battles, with DYNAMIC WEATHER offered and FORCE WEATHER gone.
 - **Old and New 3DS XL together (12-10):** local wireless trades, and a single and a double link battle.
 - A full playthrough has not been done yet.
 
@@ -53,6 +61,6 @@ For bug reports, attach `sdmc:/3ds/hns3ds/port.log`. The first start writes it b
 
 ## Credits
 
-Pokémon Heart & Soul by LIL DILL and the Heart & Soul team. Pokémon Emerald 3DS by Zallax and the Emerald 3DS team. Emerald 3DS on pokeemerald-expansion by jmurth1234. Built on RHH's pokeemerald-expansion 1.15.2 and pret's pokeemerald. Ported to 3DS by Cornsmut, with help from AI (Anthropic's Claude). The painted battle backgrounds were extended by Cornsmut with Midjourney, an AI image generator. The full list is in `CREDITS-3DS.md`, and the licences are in the ZIP's `LICENSES` folder.
+Pokémon Heart & Soul by LIL DILL and the Heart & Soul team. Pokémon Emerald 3DS by Zallax and the Emerald 3DS team. Emerald 3DS on pokeemerald-expansion by jmurth1234. Built on RHH's pokeemerald-expansion 1.15.2 and pret's pokeemerald. Ported to 3DS by Cornsmut, with help from AI (Anthropic's Claude). The painted battle backgrounds were extended by Cornsmut with Midjourney, an AI image generator. The full list is in `CREDITS-3DS.md`, and the licences are in `LICENSE-PORT.md` and `THIRD_PARTY_NOTICES.md`.
 
 Non-commercial fan project, not affiliated with or endorsed by Nintendo, Game Freak, Creatures or The Pokémon Company.

@@ -1,0 +1,23 @@
+Route46_hns E   // walking up the east side the camera stopped below Route 45's span and followed in front of it: the picture jumped
+AzaleaTown_hns E   // walking by the Slowpoke Well the camera stopped at the east edge above Route 33's span and followed in front of it: the picture jumped sideways
+FuchsiaCity_SafariZoneBeach_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+FuchsiaCity_SafariZoneBrush_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+FuchsiaCity_SafariZoneCave_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+FuchsiaCity_SafariZoneEntrance_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+FuchsiaCity_SafariZoneMountain_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+SafariZone1_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+SafariZone2_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+SafariZone3_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+SafariZoneGate_PokemonCenter_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+SafariZoneGate_SafariZoneEntrance_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+SafariZoneGate_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+SafariZoneIndoor_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+SafariZone_Enterance_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+SafariZone_Low_Left_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+SafariZone_Low_Mid_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+SafariZone_Low_Right_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+SafariZone_Top_Left_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+SafariZone_Top_Mid_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+SafariZone_Top_Right_hns WENS   // Safari Zone: the camera follows as the GBA's does, no edge stops
+BellchimeTrail_hns S   // walking along the bottom to the Tin Tower the camera stopped at the south edge beside Ecruteak's span and followed in front of it: keep following the whole way
+IndigoPlateau_hns WENS // painted all round on the edge painter: the camera follows the player to show it

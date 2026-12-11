@@ -1,0 +1,73 @@
+// Spots painted by hand on the edge editor page: <map dir>#<n> x0 y0 x1 y1
+// (map cells, inclusive). Drawn only; collision is the map's own.
+Route39_hns#3 0 50 30 62   // Route 39's south edge over Olivine City's forest
+Route40_hns#12 -14 0 4 12 @9,-2   // Route 40's top-left corner as seen walking down from Trainer Hill (listed first: it wins over #10)
+Route40_hns#10 -12 0 5 70 @9,15   // Route 40's west shore: the sea past its edge and the map's own left columns
+Route40_hns#11 -14 -14 8 -1 @12,2   // north of Route 40's west cliffs: the sea past the edge and Trainer Hill's cliffs above
+TrainerHill_Courtyard_hns#10 27 10 60 36 @24,24   // Trainer Hill's east forest and the forest past its east edge
+TrainerHill_Courtyard_hns#11 -14 18 10 45 @11,38   // Trainer Hill's south-west cliffs and what is past its west edge
+Route46_hns#10 18 16 40 46 @19,30   // Route 46's east cliffs and the forest past its east edge
+BellchimeTrail_hns#10 -13 -9 82 77 @35,42   // the whole of Bellchime Trail and round it, its own cells and its neighbours' too - before the south edge spot, so its painting wins there (stands below the Bell Tower door)
+BellchimeTrail_hns#12 -13 69 82 78 @35,66   // past Bellchime Trail's south edge, beside and over Ecruteak City's span
+IndigoPlateau_hns#10 -13 -9 36 28 @11,12   // the whole of Indigo Plateau and round it, its own cells too, beside Route 23
+Route36_hns#10 -13 -9 78 38 @30,12   // the whole of Route 36 and round it, its own cells too
+Route37_hns#10 16 0 19 2   // Route 37's top as painted on Ecruteak City's spot, so it looks the same standing on Route 37 (725, drawn differently with Route 37's primary tileset, as its look-alike 748)
+Route38_hns#10 -13 -9 64 58 @26,25   // the whole of Route 38 and round it, its own cells and its neighbours' too
+Route48_hns#10 -13 -9 67 40 @27,16   // the whole of Route 48 and round it, its own cells and its neighbours' too
+SafariZoneGate_hns#10 -13 -9 38 39 @13,15   // the whole of Safari Zone Gate and round it, its own cells and its neighbours' too
+GoldenrodCity_hns#10 -13 -9 70 54 @29,23   // the whole of Goldenrod City and round it, its own cells and its neighbours' too
+Mahoganytown_hns#10 -13 -9 56 36 @22,14   // the whole of Mahogany Town and round it, its own cells and its neighbours' too
+Route44_hns#10 -13 -9 90 44 @68,13   // the whole of Route 44 and round it, its own cells and its neighbours' too (stands at the Ice Path entrance)
+Route45_hns#10 -13 -9 58 108 @38,10   // the whole of Route 45 and round it, its own cells and its neighbours' too (stands below its sign)
+AzaleaTown_hns#10 -13 -9 74 44 @31,17   // the whole of Azalea Town and round it, its own cells and its neighbours' too (stands below the Pokémon Center)
+IlexForest_hns#10 -13 -9 94 81 @22,62   // the whole of Ilex Forest and round it, its own cells and its neighbours' too (stands above the Azalea gate)
+Route35_hns#10 -13 -9 52 57 @13,46   // the whole of Route 35 and round it, its own cells and its neighbours' too (stands above the Goldenrod gate)
+Route42_hns#10 -13 -9 106 34 @10,15   // the whole of Route 42 and round it, its own cells and its neighbours' too (stands by the Ecruteak gate)
+Route6_hns#10 -13 -9 75 44 @45,17   // the whole of Route 6 and round it, its own cells and its neighbours' too (stands below its sign)
+Route16_hns#10 -13 -9 76 60 @44,41   // the whole of Route 16 and round it, its own cells and its neighbours' too (stands below its sign)
+CeruleanCity_hns#10 -13 -9 70 59 @28,26   // the whole of Cerulean City and round it, its own cells and its neighbours' too (stands below its sign)
+Route24_hns#10 -13 -9 42 30 @17,12   // the whole of Route 24 and round it, its own cells and its neighbours' too (stands on the bridge)
+Route11_hns#10 -13 -9 84 48 @42,6   // the whole of Route 11 and round it, its own cells and its neighbours' too (stands below its sign)
+Route12_hns#10 -13 -9 50 98 @20,27   // the whole of Route 12 and round it, its own cells and its neighbours' too (stands below its sign)
+Route13_hns#10 -13 -9 116 40 @54,21   // the whole of Route 13 and round it, its own cells and its neighbours' too (stands below its sign)
+Route14_hns#10 -13 -9 38 70 @21,23   // the whole of Route 14 and round it, its own cells and its neighbours' too
+Route19_hns#10 -13 -9 36 68 @13,12   // the whole of Route 19 and round it, its own cells and its neighbours' too (stands below its sign)
+FuchsiaCity_hns#10 -13 -9 60 48 @19,23   // the whole of Fuchsia City and round it, its own cells and its neighbours' too (stands below its sign)
+Route18_hns#10 -13 -9 72 28 @52,8   // the whole of Route 18 and round it, its own cells and its neighbours' too (stands below its sign)
+PewterCity_hns#10 -13 -9 64 52 @19,30   // the whole of Pewter City and round it, its own cells and its neighbours' too (stands below the Pokémon Center)
+ViridianCity_hns#10 -13 -9 68 58 @30,37   // the whole of Viridian City and round it, its own cells and its neighbours' too (stands below the Pokémon Center)
+MtMoon_Outside_hns#10 -13 -9 61 37 @22,13   // the whole of Mt. Moon's square and round it, its own cells and its neighbours' too (stands below the shop)
+MtMoon_Cave_hns#10 -13 -9 62 48 @15,15   // the whole of Mt. Moon's cave and round it, its own cells too (stands below its sign)
+Route1_hns#10 -13 -9 62 48 @21,32   // the whole of Route 1 and round it, its own cells and its neighbours' too (stands below its sign)
+Route21_hns#10 -13 -9 36 108 @12,50   // the whole of Route 21 and round it, its own cells and its neighbours' too (stands mid-route, on the water)
+Route20_hns#10 -13 -9 132 28 @60,9   // the whole of Route 20 and round it, its own cells and its neighbours' too (stands below the Seafoam entrance)
+SeafoamIslands_1F_hns#10 -13 -9 78 64 @61,38   // the whole of Seafoam Islands 1F and round it, its own cells too (stands by the east entrance)
+SeafoamIslands_B1F_hns#10 -13 -9 78 64 @29,16   // the whole of Seafoam Islands B1F and round it, its own cells too (stands by the ladder)
+SeafoamIslands_Gym_hns#10 -13 -9 51 47 @18,22   // the whole of the Seafoam Islands Gym and round it, its own cells too (stands above the entrance)
+SeafoamIslands_SecretCave_hns#10 -13 -9 47 36 @16,16   // the whole of the Seafoam Islands secret cave and round it, its own cells too (stands above the entrance)
+Route15_hns#10 -13 -9 108 40 @16,7   // the whole of Route 15 and round it, its own cells and its neighbours' too (stands east of the Fuchsia gatehouse)
+Route15_hns#10 -13 -9 108 40 @16,7   // the whole of Route 15 and round it, its own cells and its neighbours' too (stands east of the Fuchsia gatehouse)
+DiglettsCave_Tunnel_hns#10 -13 -9 97 88 @3,4   // the whole of Diglett's Cave's tunnel and round it, its own cells too (stands below the north ladder)
+DiglettsCave_EntranceNorth_hns#10 -13 -9 22 16 @3,4   // the whole of Diglett's Cave's north entrance and round it, its own cells too
+DiglettsCave_EntranceSouth_hns#10 -13 -9 22 16 @4,4   // the whole of Diglett's Cave's south entrance and round it, its own cells too
+Route2_hns#10 -13 -9 42 88 @21,4   // the whole of Route 2 and round it, its own cells and its neighbours' too (stands above the Diglett's Cave entrance)
+Route22_hns#10 -13 -9 64 36 @11,17   // the whole of Route 22 and round it, its own cells and its neighbours' too (stands below its sign)
+MtSilver_Outside_hns#10 -13 -9 56 44 @17,8   // the whole of Mt. Silver Outside and round it, its own cells and its neighbours' too
+MtSilver_MountainSide_hns#10 -13 -9 67 69 @28,19   // the whole of Mt. Silver Mountainside and round it, its own cells and its neighbours' too
+MtSilver_Snow_hns#10 -13 -9 67 72 @14,40   // the whole of Mt. Silver Snow and round it, its own cells and its neighbours' too
+MtSilver_SummitDay_hns#10 -13 -9 33 35 @10,20   // the whole of Mt. Silver Summit (day) and round it, its own cells and its neighbours' too
+MtSilver_SummitNight_hns#10 -13 -9 33 35 @10,20   // the whole of Mt. Silver Summit (night) and round it, its own cells and its neighbours' too
+MtSilver_1F_WaterfallRoom_hns#10 -13 -9 72 58 @43,45   // the whole of Mt. Silver 1F Waterfall Room and round it, its own cells and its neighbours' too
+MtSilver_1F_MoltresRoom_hns#10 -13 -9 47 43 @17,31   // the whole of Mt. Silver 1F Moltres Room and round it, its own cells and its neighbours' too
+MtSilver_1F_ItemRoom_hns#10 -13 -9 32 28 @10,11   // the whole of Mt. Silver 1F Item Room and round it, its own cells and its neighbours' too
+MtSilver_2F_hns#10 -13 -9 63 59 @25,37   // the whole of Mt. Silver 2F and round it, its own cells and its neighbours' too
+MtSilver_3F_hns#10 -13 -9 67 33 @12,2   // the whole of Mt. Silver 3F and round it, its own cells and its neighbours' too
+SouthernIsland_Exterior_hns#10 -13 -9 45 38 @16,8   // the whole of Southern Island's outside and round it, its own cells too (stands below its sign)
+SouthernIsland_Interior_hns#10 -13 -9 39 32 @13,17   // the whole of Southern Island's inside and round it, its own cells too (stands above the entrance)
+FarawayIsland_Entrance_hns#10 -13 -9 46 54 @22,8   // the whole of Faraway Island's entrance and round it, its own cells too (stands below the way in)
+FarawayIsland_Interior_hns#10 -13 -9 41 34 @12,18   // the whole of Faraway Island's inside and round it, its own cells too (stands above the entrance)
+BirthIsland_Exterior_hns#10 -13 -9 42 38 @22,18   // the whole of Birth Island and round it, its own cells too (stands above the harbour door)
+BirthIsland_Harbor_hns#10 -13 -9 29 21 @8,3   // the whole of Birth Island's harbour and round it, its own cells too (the island harbours share this layout)
+BattleFrontier_OutsideWest_hns#10 -13 -9 68 80 @15,19   // the whole of the Battle Frontier's west side and round it, its own cells and its neighbours' too (stands below its sign)
+BattleFrontier_OutsideEast_hns#10 -13 -9 84 80 @13,18   // the whole of the Battle Frontier's east side and round it, its own cells and its neighbours' too (stands below its sign)
+OlivineCity_hns#10 -13 -9 72 80 @13,28   // the whole of Olivine City and round it, its own cells and its neighbours' too (stands below the Gym sign)

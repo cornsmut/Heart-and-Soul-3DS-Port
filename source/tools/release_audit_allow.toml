@@ -1,0 +1,207 @@
+# Explicit exceptions for tools/release_audit.py. Every entry needs a reason.
+
+[large]
+# Files over 1 MiB that are allowed (globs): the release's own executables,
+# and the versioned source patch the port is built from.
+paths = [
+    "patches/pokeemerald-expansion/0001-port.patch",
+    # Numeric symbol names, addresses and sizes only; no ROM sections or text.
+    "tools/locales/spanish-symbols.s.gz",
+    "tools/locales/french-symbols.s.gz",
+    "tools/locales/italian-symbols.s.gz",
+    "Emerald3DS-v*-Windows/Emerald3DS-Builder.exe",
+    "Emerald3DS-v*-Windows/emerald3ds-builder-cli.exe",
+    "Emerald3DS-v*-Windows/payload/Emerald3DS.3dsx",
+    # the other languages' executables (payload/es/ for the Spanish ROM)
+    "Emerald3DS-v*-Windows/payload/*/Emerald3DS.3dsx",
+    # the same executables inside Emerald3DS-WebPayload.zip
+    "payload/Emerald3DS.3dsx",
+    "payload/*/Emerald3DS.3dsx",
+    # Heart & Soul 3DS: the builder's engine-only executable (3DSX, and the
+    # stripped ELF makerom turns into the CIA), and makerom.exe (MIT,
+    # payload/tools/PROVENANCE.txt).
+    "HnS3DS-v*/payload/HnS3DS.3dsx",
+    "HnS3ds-Builder/payload/HnS3ds.3dsx",
+    # The same file at the top of a release without the PC builder (2.4.6 on).
+    "HnS3DS-v*/HnS3DS.3dsx",
+    # The same, from 0.8.0 on: the release named HnS3ds (Cesar, 12-10).
+    "HnS3ds/HnS3ds.3dsx",
+    # The Windows builder (builder/go, Go standard library only).
+    "HnS3DS-v*/HnS3DS Builder.exe",
+    "HnS3ds-Builder/HnS3ds Builder.exe",
+    "HnS3DS-v*/payload/cia/HnS3DS.elf",
+    "HnS3ds-Builder/payload/cia/HnS3ds.elf",
+    "HnS3DS-v*/payload/cia/romfs/assets/asset_map.txt",
+    "HnS3ds-Builder/payload/cia/romfs/assets/asset_map.txt",
+    "HnS3DS-v*/payload/cia/romfs/engine/data_manifest.txt",
+    "HnS3ds-Builder/payload/cia/romfs/engine/data_manifest.txt",
+    "HnS3DS-v*/payload/cia/romfs/bottom/battle.bin",
+    "HnS3ds-Builder/payload/cia/romfs/bottom/battle.bin",
+    "HnS3DS-v*/payload/hns3ds.recipe",
+    "HnS3ds-Builder/payload/hns3ds.recipe",
+    # The ready-to-install CIA (the engine and the console's recipe, no game
+    # data: its RomFS is unencrypted, so its contents are scanned as they
+    # are), and that recipe in the payload (tools/recipe_to_rcb.py).
+    "HnS3DS-v*/HnS3DS.cia",
+    "HnS3ds-Builder/HnS3ds.cia",
+    "HnS3ds/HnS3ds.cia",
+    "HnS3DS-v*/payload/cia/romfs/hns3ds.rcb",
+    "HnS3ds-Builder/payload/cia/romfs/hns3ds.rcb",
+    # The user's 30 painted battle backgrounds as PNGs (the private
+    # repository only, the user's decision of 2026-12-01; see
+    # [painted_backgrounds]). The build makes romfs/battle/bg/ from it.
+    "3ds_port/art/HnS_painted_backgrounds_fade_576x176.zip",
+    # The painted battle backgrounds (hns693): three pictures of 576 x 176 in
+    # 8-bit colour each, about 1.0 MiB. See [painted_backgrounds].
+    "HnS3DS-v*/payload/cia/romfs/battle/bg/RockModern.bin",
+    "HnS3ds-Builder/payload/cia/romfs/battle/bg/RockModern.bin",
+    "HnS3DS-v*/payload/cia/romfs/battle/bg/SandModern.bin",
+    "HnS3ds-Builder/payload/cia/romfs/battle/bg/SandModern.bin",
+    "HnS3DS-v*/payload/cia/romfs/battle/bg/RockSnowModern.bin",
+    "HnS3ds-Builder/payload/cia/romfs/battle/bg/RockSnowModern.bin",
+    "HnS3DS-v*/payload/cia/romfs/battle/bg/MountainSnowModern.bin",
+    "HnS3ds-Builder/payload/cia/romfs/battle/bg/MountainSnowModern.bin",
+    "HnS3DS-v*/payload/cia/romfs/battle/bg/TallGrassModern.bin",
+    "HnS3ds-Builder/payload/cia/romfs/battle/bg/TallGrassModern.bin",
+    "HnS3DS-v*/payload/cia/romfs/battle/bg/LongGrassModern.bin",
+    "HnS3ds-Builder/payload/cia/romfs/battle/bg/LongGrassModern.bin",
+    "HnS3DS-v*/payload/cia/romfs/battle/bg/PondWaterModern.bin",
+    "HnS3ds-Builder/payload/cia/romfs/battle/bg/PondWaterModern.bin",
+    "HnS3DS-v*/payload/cia/romfs/battle/bg/WaterModern.bin",
+    "HnS3ds-Builder/payload/cia/romfs/battle/bg/WaterModern.bin",
+    "HnS3DS-v*/payload/cia/romfs/battle/bg/VolcanoModern.bin",
+    "HnS3ds-Builder/payload/cia/romfs/battle/bg/VolcanoModern.bin",
+    "HnS3DS-v*/payload/cia/romfs/battle/bg/SnowCaveModern.bin",
+    "HnS3ds-Builder/payload/cia/romfs/battle/bg/SnowCaveModern.bin",
+    "HnS3DS-v*/payload/cia/romfs/battle/bg/CaveModern.bin",
+    "HnS3ds-Builder/payload/cia/romfs/battle/bg/CaveModern.bin",
+    "HnS3DS-v*/payload/cia/romfs/battle/bg/GrayCaveModern.bin",
+    "HnS3ds-Builder/payload/cia/romfs/battle/bg/GrayCaveModern.bin",
+    "HnS3DS-v*/payload/cia/romfs/battle/bg/CaveWaterModern.bin",
+    "HnS3ds-Builder/payload/cia/romfs/battle/bg/CaveWaterModern.bin",
+    "HnS3DS-v*/payload/cia/romfs/battle/bg/GrayCaveWaterModern.bin",
+    "HnS3ds-Builder/payload/cia/romfs/battle/bg/GrayCaveWaterModern.bin",
+]
+
+[media]
+# Images and binary assets allowed in the repository, with their provenance.
+"3ds_port/assets/voxel/trees/tree_crown.png" = "original art by the Emerald 3DS author"
+"3ds_port/assets/voxel/trees/tree_trunk.png" = "original art by the Emerald 3DS author"
+"3ds_port/assets/voxel/trees/tree_small_crown.png" = "original art by the Emerald 3DS author"
+"3ds_port/assets/voxel/trees/tree_small_trunk.png" = "original art by the Emerald 3DS author"
+"3ds_port/assets/voxel/trees/tree_2_small_crown.png" = "original art by the Emerald 3DS author"
+"3ds_port/assets/voxel/trees/tree_2_small_trunk.png" = "original art by the Emerald 3DS author"
+"3ds_port/assets/artwork/icon.png" = "HOME Menu icon of the development builds (since hns543 the user's green Poke Ball, game art): never in a release, which uses assets/artwork/release/icon.png"
+"3ds_port/assets/artwork/banner.png" = "HOME Menu banner of the Emerald 3DS forwarder CIA, made by the Emerald 3DS author; not used by Heart & Soul 3DS"
+"3ds_port/assets/artwork/banner-sound.wav" = "HOME Menu banner jingle of the forwarder CIA, made by the Emerald 3DS author"
+"3ds_port/assets/artwork/banner-jingle.wav" = "HOME Menu banner jingle of the release CIA: the Emerald 3DS author's original (the development CIA's banner-sound.wav is the game's Gym Badge fanfare since hns546 and never ships)"
+"3ds_port/assets/artwork/release/icon.png" = "HOME Menu icon of the release CIA and 3DSX: the ball of the user's Heart & Soul 3DS logo (3ds_port/scripts/release_art_from_logo.py); not game art"
+"3ds_port/assets/artwork/release/banner.png" = "HOME Menu banner of the release CIA: the user's Heart & Soul 3DS logo (3ds_port/scripts/release_art_from_logo.py); not game art"
+"3ds_port/assets/artwork/release/logo.png" = "the user's Heart & Soul 3DS logo, its background removed (3ds_port/scripts/release_art_from_logo.py)"
+"3ds_port/art/release/heart_and_soul_3ds_logo_source.png" = "the user's Heart & Soul 3DS logo as they made it"
+"3ds_port/assets/artwork/logo.png" = "developer logo shown under the title screen, made by the Emerald 3DS author"
+"3ds_port/assets/artwork/bottom/shoe_off.png" = "bottom screen RUN button icon, original pixel art by the Emerald 3DS author"
+"3ds_port/assets/artwork/bottom/shoe_on.png" = "bottom screen RUN button icon (on), original pixel art by the Emerald 3DS author"
+"3ds_port/assets/artwork/bottom/badge_y.png" = "bottom screen Y button badge, original pixel art by the Emerald 3DS author"
+"3ds_port/assets/artwork/bottom/pokedex.png" = "bottom screen Pokédex column icon: Pokémon Platinum's menu Pokédex art, mastered to 24x24 by luksgrin (public PR #91)"
+
+[local_paths]
+# Files allowed to mention a local path (documentation of the audit itself).
+paths = ["tools/release_audit.py"]
+
+[engine]
+# The engine-only payload the builder turns into the player's CIA
+# (builder/emerald3ds_builder/cia.py): the executable as an ELF without debug
+# symbols, and the RomFS's engine files (tools/port_common/staging.py
+# ENGINE_PATTERNS: asset index, relocation tables, shaders, ABI, and the
+# port's own battle art drawn from geometry and the user's paintings). Their
+# suffix and folder are allowed; their contents are still scanned for ROM runs.
+globs = [
+    "HnS3DS-v*/HnS3DS.cia",
+    "HnS3ds-Builder/HnS3ds.cia",
+    "HnS3ds/HnS3ds.cia",
+    "HnS3DS-v*/payload/cia/HnS3DS.elf",
+    "HnS3ds-Builder/payload/cia/HnS3ds.elf",
+    "HnS3DS-v*/payload/cia/romfs/*",
+    "HnS3ds-Builder/payload/cia/romfs/*",
+]
+
+[rom_tolerance]
+# Per-file exceptions to the 256-byte ROM tolerance: none. (The Heart & Soul
+# executable shares 216 bytes with the ROM, measured 2026-11-22 on hns551:
+# 152 bytes of identical compiled code, the expansion's ARM LZ77
+# decompressor, and identifier strings.)
+#
+# The public source (cornsmut/Heart-and-Soul-3DS-Port, source/): four of Heart &
+# Soul's own C files carry text that is also in the ROM. Heart & Soul 2.0.6's
+# public files (167aa6d537) match the ROM by exactly the same counts (checked
+# 2026-12-10), so this is Heart & Soul's published source, not ROM data.
+[rom_tolerance."source/src/battle_main.c"]
+bytes = 376
+[rom_tolerance."source/src/scrcmd.c"]
+bytes = 304
+[rom_tolerance."source/src/script_menu.c"]
+bytes = 360
+[rom_tolerance."source/src/battle_script_commands.c"]
+bytes = 1018
+
+[skip]
+globs = []
+
+[runtime]
+# The builder's PyInstaller runtime: Python, Tcl/Tk, Pillow and their DLLs,
+# shipped unmodified under their own licenses. Checked for ROMs, data packs
+# and secrets, not for size or incidental byte runs.
+globs = ["Emerald3DS-v*-Windows/_internal/*"]
+
+[what_may_ship]
+# THE USER'S RULE FOR THE WHOLE .CIA (2026-12-01, replacing "no ROM or
+# ROM-derived files in any repo or release" for the release), in his words:
+#   06:34: "anything that's in here can be shipped with the .cia" (the Heart &
+#          Soul 2.0.6 patch, pokemonHnS_v2_0_6.ups)
+#   06:43: "What i meant by anything was anything that was in the heart and
+#          soul patch (the .ups file) can be in the cia . For the emerald
+#          content the .cia download should not contain the game. Until its
+#          built for the first time after we run the game."
+#   06:32: "Heart and souls move backgrounds that have emerald squares should
+#          not be in the .cia until after the game is built whenever we run the
+#          game for the first time."
+# So: what Heart & Soul added may ship in the .cia; Emerald's content stays out
+# of the download and is built on the console from the player's ROM on the
+# first run. Judged by content, not by the bytes the patch touches (it changes
+# 30,052,077 of the ROM's 33,554,432 bytes): a tile, picture or string that is
+# also in the Emerald ROM is Emerald's and stays out; one only in the Heart &
+# Soul ROM may ship. Whether Heart & Soul's content may be passed on is
+# between the user and the Heart & Soul team.
+
+[painted_backgrounds]
+# NAMED EXCEPTION to "no ROM or ROM-derived files in any release" (the user's
+# decision, 2026-12-01: "we no longer need to build the backgrounds in the .cia
+# and include them instead"; "Yea the painted backgrounds. The other
+# backgrounds that are not painted should still not be in our .cia builder.").
+# These 14 files are the user's 30 painted battle backgrounds
+# (3ds_port/art/HnS_painted_backgrounds_fade_576x176.zip, import_576_bg.py
+# --bins8), shipped whole in their own 8-bit colours. The boxes at x 24-263
+# and 312-551, y 32-143 of each picture show the ROM's own battle and caught
+# pictures as the user painted over them: that part is ROM-derived, and is the
+# exception. The paintings are the user's (Cornsmut, with Midjourney:
+# CREDITS-3DS.md, which also states the exception); the middles are Heart &
+# Soul's own battle backgrounds.
+# Only these files are covered; any other file under romfs/battle/bg/ fails
+# the audit, and these files are still scanned for runs of the ROM's bytes.
+paths = [
+    "battle/bg/RockModern.bin",
+    "battle/bg/SandModern.bin",
+    "battle/bg/RockSnowModern.bin",
+    "battle/bg/MountainSnowModern.bin",
+    "battle/bg/TallGrassModern.bin",
+    "battle/bg/LongGrassModern.bin",
+    "battle/bg/PondWaterModern.bin",
+    "battle/bg/WaterModern.bin",
+    "battle/bg/VolcanoModern.bin",
+    "battle/bg/SnowCaveModern.bin",
+    "battle/bg/CaveModern.bin",
+    "battle/bg/GrayCaveModern.bin",
+    "battle/bg/CaveWaterModern.bin",
+    "battle/bg/GrayCaveWaterModern.bin",
+]

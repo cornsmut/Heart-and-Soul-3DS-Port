@@ -1,0 +1,479 @@
+.SUFFIXES:
+# The game compile is a preprocessor pipeline; without pipefail a failing first
+# stage leaves a truncated object behind and only the link notices.
+SHELL := bash
+.SHELLFLAGS := -o pipefail -c
+.DEFAULT_GOAL := all
+
+DEVKITPRO ?= /opt/devkitpro
+DEVKITARM ?= $(DEVKITPRO)/devkitARM
+CTRULIB := $(DEVKITPRO)/libctru
+CC := $(DEVKITARM)/bin/arm-none-eabi-gcc
+ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
+CPPFLAGS := -DPORTABLE -DPLATFORM_3DS -D__3DS__ -Iinclude -I$(CTRULIB)/include
+CFLAGS := $(ARCH) -O2 -g -std=gnu99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections
+LDFLAGS := $(ARCH) -L$(CTRULIB)/lib
+# Observe the public GX queue for upload admission; never start it early.
+LDFLAGS += -Wl,--wrap=GX_BindQueue
+# The GPU started early in a frame (3ds_video.c GpuStartEarly) flushes first.
+LDFLAGS += -Wl,--wrap=GX_ProcessCommandList -Wl,--wrap=GX_TextureCopy -Wl,--wrap=GX_DisplayTransfer -Wl,--wrap=GX_RequestDma
+# Cache flushes made by the kernel call itself, not through the GSP service (3ds_video.c).
+LDFLAGS += -Wl,--wrap=GSPGPU_FlushDataCache
+# Every GPU memory allocation, charged to the code that made it (3ds_gpumem.c).
+GPUMEM_WRAPPED := C3D_RenderTargetDelete vramAlloc vramMemAlign vramAllocAt vramMemAlignAt vramRealloc vramFree \
+	linearAlloc linearMemAlign linearRealloc linearFree C3D_TexInitWithParams C3D_RenderTargetCreate C3D_RenderTargetCreateFromTex
+LDFLAGS += $(foreach f,$(GPUMEM_WRAPPED),-Wl,--wrap=$(f))
+LIBS := -lctru -lm
+TARGET := emerald3ds
+APP_TITLE := Pokemon Heart & Soul 3DS
+# File names of the release executable (no spaces).
+APP_FILE := HnS3ds
+# Shown by the HOME Menu (its suspended-software screen, the title list).
+APP_DESCRIPTION := Unofficial Pokémon Heart and Soul 3DS Port
+# The versions this build carries (the CIA, the HOME Menu, the title screen):
+#   APP_VERSION  Heart & Soul 3DS's own version, then its build number. The
+#                version (2.4.5) is the CIA's title version FBI shows
+#                ("2117 (2.4.5)": major up to 63, minor up to 63, micro up to
+#                15) and changes only when a release says so; the build
+#                number (hns553) goes up with every build.
+#   HNS_VERSION  the Heart & Soul release the game data comes from (the ROM
+#                the builder takes).
+#   EMERALD3DS_BASE  the Emerald 3DS port this one grew from.
+HNS_VERSION := 2.0.6
+EMERALD3DS_BASE := 0.4.0
+# The release this build is, shown under the title screen (3ds_bottom_ui.c);
+# tools/build_release.py refuses a --version that differs.
+APP_VERSION := 0.8.0-hns811
+APP_BUILD := $(patsubst hns%,%,$(lastword $(subst -, ,$(APP_VERSION))))
+# The HOME Menu's publisher line: empty, so the HOME Menu shows the title and
+# its description alone (the user's choice, hns567). The versions are on the
+# title screen (v2.4.5-hnsNNN), in FBI (the title version) and in port.log.
+APP_AUTHOR :=
+# 1: this 3DSX carries its game data in its own RomFS (development builds).
+# The release target always builds an executable without it.
+EMBED_DATA ?= 1
+# 0 chooses at runtime (loose files, then embedded data, then the data pack);
+# 1 = RomFS, 2 = loose files, 3 = data pack.
+DATA_BACKEND ?= 0
+PYTHON ?= python
+HOSTCC ?= gcc
+ROOT := ..
+SCRIPTS := ../tools/port_common
+EXESUFFIX := $(if $(filter Windows_NT,$(OS)),.exe,)
+SOURCES := src/main_3ds.c src/3ds_log.c src/3ds_platform.c src/3ds_input.c src/3ds_input_decode.c src/3ds_fs.c src/3ds_audio.c
+SOURCES += src/3ds_data.c src/3ds_pak.c src/3ds_rombuild.c src/3ds_rombuild_ui.c src/3ds_settings.c src/3ds_prof.c src/3ds_gpumem.c src/3ds_scenario.c src/3ds_tour.c
+SOURCES += src/3ds_video.c src/3ds_video_decode.c src/3ds_bottom_screen.c
+# Local wireless play (include/3ds_local.h).
+SOURCES += src/3ds_local.c
+# The save's writes to the card, on their own thread.
+SOURCES += src/3ds_save.c
+SOURCES += src/3ds_daynight.c
+SOURCES += src/3ds_clock_store.c
+SOURCES += src/3ds_encounters.c
+# The part of the overworld on screen, for the map objects.
+SOURCES += src/3ds_field_view.c
+LIBS := -lcitro2d -lcitro3d $(LIBS)
+OBJECTS := $(patsubst src/%.c,build/%.o,$(SOURCES))
+# Heart & Soul is built from the game's Makefile with `make hns`: GAME_VERSION
+# POKEMON_HNS (which sets IS_HNS in include/constants/global.h) and the "hns"
+# map set. The port recompiles the game with its own flags, so the same build
+# variant is repeated here, for the C units, the data assembly and mapjson, and
+# passed to every call into the root Makefile (HNS_ROOT_MAKE_VARS).
+GAME_VERSION ?= POKEMON_HNS
+# The renderer (3ds_video.c) draws a few HnS screens differently, so it is told
+# the game too.
+CPPFLAGS += -D$(GAME_VERSION)
+# GBA_VIEW=1: the game in the GBA's own 240x160 layout on the top screen,
+# magnified to its height like the Virtual Console (CTR_GBA_VIEW); 0 is the
+# widened 3DS layout.
+GBA_VIEW ?= 0
+ifeq ($(GBA_VIEW),1)
+CPPFLAGS += -DCTR_GBA_VIEW
+GBA_VIEW_FLAGS := -DCTR_GBA_VIEW
+endif
+# BATTLE_GBA=1: the widescreen field and menus, and battles can be shown as
+# the GBA's 240x160 picture magnified to the screen's height (3ds_video.c,
+# sGbaPicture): OPTIONS > ENHANCEMENTS > BATTLE VIEW > GBA. Its HD (the
+# default) is the magnified scene with the info boxes and the text box drawn
+# at the screen's own resolution, as Emerald 3DS has them.
+BATTLE_GBA ?= 1
+ifeq ($(BATTLE_GBA),1)
+CPPFLAGS += -DCTR_BATTLE_GBA
+endif
+# The HD battle scene as wide as the screen (include/ctr_battle_view.h,
+# CTR_BATTLE_FILL): its info boxes' art made at the scene's zoom.
+# At Emerald 3DS's size (CTR_BATTLE_EMERALD_SIZE, ctr_battle_view.h): 7/5.
+HUD_ARGS := --zoom 7/5 --style hns
+MAP_VERSION ?= hns
+GAME_BUILD ?= hns
+HNS_ROOT_MAKE_VARS := BUILD=$(GAME_BUILD) MAP_VERSION=$(MAP_VERSION)
+# The game's data/wild_encounters.h gates every wild-mon header on the version
+# define, so without it gWildMonHeaders is empty and no wild battle can start.
+GAMEFLAGS := -DPORTABLE -DPLATFORM_3DS -D__3DS__ -DMODERN=1 -DUBFIX -D$(GAME_VERSION) -D__INTELLISENSE__ -DTESTING=0
+GAMEFLAGS += $(GBA_VIEW_FLAGS)
+GAMEFLAGS += -iquote include -iquote ../include -iquote ../include/constants -iquote ..
+# VOXEL=0 compiles the voxel overworld out entirely. In Heart & Soul it is not
+# finished (Johto pines only), so it is left out unless asked for (VOXEL=1).
+VOXEL ?= 0
+CPPFLAGS += -DCTR_VOXEL_ENABLED=$(VOXEL)
+GAMEFLAGS += -DCTR_VOXEL_ENABLED=$(VOXEL)
+# Baked clock-driven lighting and contact shadows, targeting Old 3DS.
+VOXEL_LIGHTING ?= 1
+ifneq ($(VOXEL_LIGHTING),0)
+ifneq ($(VOXEL_LIGHTING),1)
+$(error VOXEL_LIGHTING must be 0 or 1)
+endif
+endif
+ifeq ($(VOXEL),0)
+override VOXEL_LIGHTING := 0
+endif
+# The profiler's voxel queries, answered when the voxel overworld is not built.
+ifeq ($(VOXEL),0)
+SOURCES += src/3ds_voxel_off.c
+OBJECTS += build/3ds_voxel_off.o
+endif
+CPPFLAGS += -DCTR_VOXEL_LIGHTING=$(VOXEL_LIGHTING)
+GAMEFLAGS += -DCTR_VOXEL_LIGHTING=$(VOXEL_LIGHTING)
+# The voxel world per eye with the 3D slider: on a New 3DS unless set.
+# VOXEL_STEREO=1 forces it on (an Old 3DS, Azahar), =0 off.
+ifdef VOXEL_STEREO
+CPPFLAGS += -DCTR_VOXEL_STEREO=$(VOXEL_STEREO)
+endif
+# FORCE_SLIDER=1.0 fixes the 3D slider for an emulator that has none.
+ifdef FORCE_SLIDER
+CPPFLAGS += -DCTR_FORCE_SLIDER=$(FORCE_SLIDER)f
+endif
+# A small FPS counter in the top-left corner of the top screen, shown when
+# the bottom screen's options turn it on (off by default).
+SHOW_FPS ?= 1
+ifneq ($(SHOW_FPS),0)
+ifneq ($(SHOW_FPS),1)
+$(error SHOW_FPS must be 0 or 1)
+endif
+endif
+CPPFLAGS += -DCTR_SHOW_FPS=$(SHOW_FPS)
+GAMEFLAGS += -DCTR_SHOW_FPS=$(SHOW_FPS)
+CPPFLAGS += -DCTR_DATA_BACKEND=$(DATA_BACKEND)
+# assert() file names relative to the repository: no local path in a release.
+CPPFLAGS += -fmacro-prefix-map=$(abspath $(ROOT))/=
+GAMEFLAGS += -fmacro-prefix-map=$(abspath $(ROOT))/=
+# Legacy code has existing warnings; platform code remains -Werror.
+GAMECFLAGS := $(filter-out -Werror,$(CFLAGS)) -fsigned-char -fno-strict-aliasing
+GAMECFLAGS += -Wno-error=incompatible-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration
+# The expansion's headers use enum bitfields wider than 8 bits and its ROM
+# builds with int-sized enums (-mabi=apcs-gnu); devkitARM defaults to short
+# enums. Keep the two builds' layouts identical.
+ifneq ($(wildcard $(ROOT)/include/config/caps.h),)
+GAMECFLAGS += -fno-short-enums
+# The expansion reserves __INTELLISENSE__ for editor-only declarations; its
+# global.h takes the asset stubs from PORT_BRIDGE instead. PORT_EXPANSION
+# also selects the apcs-gnu-compatible 64-bit alignment in gba/types.h.
+GAMEFLAGS := $(filter-out -D__INTELLISENSE__,$(GAMEFLAGS)) -DPORT_EXPANSION
+CPPFLAGS += -DPORT_EXPANSION
+endif
+# Optional per-machine settings (e.g. SAMPLE_OVERLAY_DIR), never committed.
+-include local.mk
+include full.mk
+OBJECTS += $(FULL_OBJECTS)
+
+# What the boot log says this executable is (3ds_prof.c): the commit, whether
+# the tree differed from it and a digest of the difference, the libraries and
+# the build options. Its own object, rewritten only when one of them changes,
+# so a commit relinks without recompiling anything else.
+BUILDINFO_PATHS := . ../src ../include ../data ../constants ':!*.md'
+BUILDINFO_DEFINES := $(sort $(filter -D%,$(CPPFLAGS) $(GAMEFLAGS)))
+OBJECTS += build/buildinfo.o
+build/buildinfo.c: FORCE
+	@mkdir -p build
+	@sha=$$(git rev-parse HEAD 2>/dev/null || echo unknown); \
+	branch=$$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown); \
+	dirty=$$(git status --porcelain -- $(BUILDINFO_PATHS) 2>/dev/null | wc -l | tr -d ' '); \
+	diff=$$({ git diff HEAD -- $(BUILDINFO_PATHS); git ls-files -o --exclude-standard -- $(BUILDINFO_PATHS) | xargs -r git hash-object --; } 2>/dev/null | git hash-object --stdin 2>/dev/null | cut -c1-12); \
+	libs=""; for lib in ctru citro3d citro2d; do \
+		libs="$$libs $$lib=$$(git hash-object $(CTRULIB)/lib/lib$$lib.a 2>/dev/null | cut -c1-12)"; done; \
+	{ printf '/* Generated by the Makefile (build/buildinfo.c). */\n'; \
+	  printf 'const char gCtrBuildVersion[] = "%s";\n' '$(APP_VERSION)'; \
+	  printf 'const char gCtrBuildCommit[] = "%s";\n' "$$sha"; \
+	  printf 'const char gCtrBuildBranch[] = "%s";\n' "$$branch"; \
+	  printf 'const unsigned gCtrBuildDirty = %s;\n' "$${dirty:-0}"; \
+	  printf 'const char gCtrBuildDiff[] = "%s";\n' "$${diff:-none}"; \
+	  printf 'const char gCtrBuildLibs[] = "%s";\n' "$${libs# }"; \
+	  printf 'const char gCtrBuildDefines[] = "%s";\n' '$(subst ",\\",$(BUILDINFO_DEFINES))'; \
+	  printf 'const char gCtrBuildCompiler[] = __VERSION__;\n'; } > $@.new
+	@cmp -s $@.new $@ || cp $@.new $@
+	@rm -f $@.new
+
+build/buildinfo.o: build/buildinfo.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# Changing a stage/ABI flag cannot accidentally reuse objects from an older build.
+.PHONY: FORCE
+$(OBJECTS): build/config
+build/config: FORCE
+	@mkdir -p build
+	@printf '%s\n' '$(CPPFLAGS) $(CFLAGS) $(GAMEFLAGS) $(GAMECFLAGS) $(LDFLAGS) $(LIBS)' > build/config.new
+	@cmp -s build/config.new $@ || cp build/config.new $@
+	@rm -f build/config.new
+
+.PHONY: all clean verify release pak devdata
+all: $(TARGET).3dsx
+
+build/%.o: src/%.c Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
+
+# The linker script and specs are generated from emerald3ds.ld.in: the image
+# link keeps .gamedata's contents, the shipped executable reserves it NOLOAD.
+build/emerald3ds_image.ld: emerald3ds.ld.in
+	@mkdir -p build
+	sed 's/@GAMEDATA_TYPE@//' $< > $@
+build/emerald3ds_release.ld: emerald3ds.ld.in
+	@mkdir -p build
+	sed 's/@GAMEDATA_TYPE@/(NOLOAD)/' $< > $@
+build/emerald3ds_%.specs: build/emerald3ds_%.ld Makefile
+	printf '%%include <sync-dmb.specs>\n\n*link:\n+ -T %s -d --emit-relocs --use-blx --gc-sections\n\n*startfile:\n3dsx_crt0%%O%%s crti%%O%%s crtbegin%%O%%s\n' '$<' > $@
+
+# One object per song puts the link command well past what Windows will accept
+# on a command line, so the object list goes through a response file.
+# A fresh id for every link, in both links (the image's layout must match):
+# the log and perf.bin name the executable by it. A hash of the code cannot:
+# the console's 3DSX loader lays the segments out differently from the ELF,
+# and the addresses the code holds differ with it.
+build/linkid.c: $(OBJECTS)
+	@printf 'const char gCtrLinkId[] = "E3ID-%s";\n' "$$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" > $@
+build/linkid.o: build/linkid.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(TARGET).elf: $(OBJECTS) build/linkid.o build/emerald3ds_release.specs
+	@mkdir -p build
+	$(file >build/link.rsp,$(OBJECTS) build/linkid.o)
+	$(CC) $(LDFLAGS) -specs=build/emerald3ds_release.specs -Wl,-Map,build/$(TARGET).map @build/link.rsp $(LIBS) -o $@
+
+build/gamedata_image.elf: $(OBJECTS) build/linkid.o build/emerald3ds_image.specs
+	@mkdir -p build
+	$(file >build/link.rsp,$(OBJECTS) build/linkid.o)
+	$(CC) $(LDFLAGS) -specs=build/emerald3ds_image.specs -Wl,-Map,build/gamedata_image.map @build/link.rsp $(LIBS) -o $@
+
+# 3dsxtool builds its own relocation table from the ELF's; the NOLOAD region is
+# relocated by the bundle loader instead, so its table stays out.
+build/$(TARGET)_3dsx.elf: $(TARGET).elf
+	$(DEVKITARM)/bin/arm-none-eabi-objcopy --remove-section=.rel.gamedata $< $@
+
+$(TARGET).smdh: Makefile assets/artwork/icon.png
+	$(DEVKITPRO)/tools/bin/smdhtool --create "$(APP_TITLE)" "$(APP_DESCRIPTION)" "$(APP_AUTHOR)" assets/artwork/icon.png $@
+
+ROMFS_DATA_OUTS := $(ROMFS_ASSET_OUTS) $(ROMFS_MAP_OUT) $(ROMFS_SCRIPT_OUTS) $(ROMFS_SOUND_OUTS) \
+	$(ROMFS_SHADER_OUTS) $(ROMFS_GAMEDATA_OUTS)
+
+# The ABI digests every game-data file, so a data pack is accepted only by the
+# executable it was generated for.
+romfs/engine/abi.bin: $(ROMFS_DATA_OUTS) $(SCRIPTS)/staging.py
+	"$(PYTHON)" $(SCRIPTS)/staging.py abi --romfs romfs
+
+# Local wireless play links only identical builds (src/3ds_local.c): a SHA-256
+# of the executable without its debug information and of the data's ABI.
+romfs/engine/build_id.bin: build/$(TARGET)_3dsx.elf romfs/engine/abi.bin scripts/gen_build_id.py
+	$(DEVKITARM)/bin/arm-none-eabi-objcopy --strip-debug $< build/$(TARGET)_id.elf
+	"$(PYTHON)" scripts/gen_build_id.py build/$(TARGET)_id.elf romfs/engine/abi.bin $@
+
+ifeq ($(EMBED_DATA),1)
+EMBED_MARKER := romfs/data.embedded
+romfs/data.embedded:
+	printf 'embedded\n' > $@
+else
+EMBED_MARKER :=
+$(shell rm -f romfs/data.embedded)
+endif
+
+# The follower sprites and texts (../builder/emerald3ds_builder/followers.py),
+# optional data outside the ABI: from the private workspace's copy, never the
+# network, and only where that copy is (the public repository has none: there
+# is no follower and the visible wild Pokemon keep their icons). staging.py
+# keeps them out of a release.
+FOLLOWERS_SRC ?= ../private_assets/hgss_followers
+FOLLOWERS_PY := ../builder/emerald3ds_builder/followers.py
+ifneq ($(wildcard $(FOLLOWERS_SRC)/pokeheartgold),)
+ROMFS_FOLLOWERS := romfs/followers/sources.txt
+$(ROMFS_FOLLOWERS): $(FOLLOWERS_PY) ../builder/emerald3ds_builder/followers_sources.py
+	"$(PYTHON)" $(FOLLOWERS_PY) --sources $(FOLLOWERS_SRC) --out romfs --offline
+else
+ROMFS_FOLLOWERS :=
+endif
+
+$(TARGET).3dsx: build/$(TARGET)_3dsx.elf $(TARGET).smdh romfs/boot.txt $(ROMFS_DATA_OUTS) romfs/engine/abi.bin romfs/engine/build_id.bin $(EMBED_MARKER) \
+	$(ROMFS_FOLLOWERS)
+	$(DEVKITPRO)/tools/bin/3dsxtool $< $@ --smdh=$(TARGET).smdh --romfs=romfs
+
+# Release: the executable with engine files only. Its game data is the data
+# pack the player's builder generates.
+# Its icon and banner come from the user's Heart & Soul 3DS logo
+# (scripts/release_art_from_logo.py): the development builds' own use the
+# game's art, which never ships.
+RELEASE_ART := assets/artwork/release
+build/release.smdh: Makefile $(RELEASE_ART)/icon.png
+	@mkdir -p build
+	$(DEVKITPRO)/tools/bin/smdhtool --create "$(APP_TITLE)" "$(APP_DESCRIPTION)" "$(APP_AUTHOR)" $(RELEASE_ART)/icon.png $@
+release: build/$(TARGET)_3dsx.elf build/release.smdh romfs/boot.txt $(ROMFS_DATA_OUTS) romfs/engine/abi.bin romfs/engine/build_id.bin
+	"$(PYTHON)" $(SCRIPTS)/staging.py engine --romfs romfs --out build/romfs_release
+	@mkdir -p dist
+	$(DEVKITPRO)/tools/bin/3dsxtool build/$(TARGET)_3dsx.elf dist/$(APP_FILE).3dsx \
+		--smdh=build/release.smdh --romfs=build/romfs_release
+	cp build/release.smdh dist/$(APP_FILE).smdh
+	"$(PYTHON)" $(SCRIPTS)/staging.py list --romfs romfs > dist/staging-classification.txt
+
+# The data pack, built from this tree's own staging: the release path, tested
+# without the builder.
+pak: romfs/engine/abi.bin
+	"$(PYTHON)" $(SCRIPTS)/staging.py pak --romfs romfs --out build/emerald3ds.pak --game-config $(ROOT)/include/constants/global.h
+
+# Loose game data for sdmc:/3ds/emerald3ds/devdata/ (see tools/dev_assets.py).
+devdata: romfs/engine/abi.bin
+	"$(PYTHON)" $(SCRIPTS)/staging.py devdata --romfs romfs --out build/devdata
+
+verify: all verify-input
+	"$(PYTHON)" scripts/verify_build.py --devkitarm "$(DEVKITARM)" --stage 9 --video 1 --full 1 --expansion $(if $(wildcard $(ROOT)/include/config/caps.h),1,0)
+
+.PHONY: verify-input
+verify-input: build/input_test.exe
+	./build/input_test.exe
+
+build/input_test.exe: tests/input_test.c src/3ds_input_decode.c include/3ds_input.h
+	@mkdir -p build
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Werror -Iinclude tests/input_test.c src/3ds_input_decode.c -o $@
+
+.PHONY: verify-local-stream
+# The local link's message stream, against a radio that loses frames as the
+# hardware's did (an Old 3DS XL and a New 3DS XL, 2026-11-18).
+verify-local-stream: build/local_stream_test$(EXESUFFIX)
+	./build/local_stream_test$(EXESUFFIX)
+
+build/local_stream_test$(EXESUFFIX): tests/local_stream_test.c src/3ds_local_stream.inc
+	@mkdir -p build
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Werror -Iinclude tests/local_stream_test.c -lm -o $@
+
+verify: verify-local-stream
+verify: verify-video
+verify: verify-daynight
+verify: verify-clock-store
+verify: verify-night-windows
+verify: verify-night-lamps
+verify: verify-encounters
+verify: verify-field-view
+.PHONY: verify-field-view
+verify-field-view: build/field_view_test$(EXESUFFIX)
+	./build/field_view_test$(EXESUFFIX)
+
+build/field_view_test$(EXESUFFIX): tests/field_view_test.c src/3ds_field_view.c include/3ds_field_view.h
+	@mkdir -p build
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Werror -DCTR_FIELD_VIEW_HOST -Iinclude tests/field_view_test.c src/3ds_field_view.c -lm -o $@
+
+.PHONY: verify-encounters
+verify-encounters: build/encounters_test.exe
+	./build/encounters_test.exe
+
+build/encounters_test.exe: tests/encounters_test.c src/3ds_encounters.c include/3ds_encounters.h
+	@mkdir -p build
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Werror -Iinclude tests/encounters_test.c src/3ds_encounters.c -o $@
+
+.PHONY: verify-daynight
+.PHONY: verify-night-windows
+.PHONY: verify-night-lamps
+verify-night-lamps: build/voxel_lamps_test$(EXESUFFIX)
+	./build/voxel_lamps_test$(EXESUFFIX)
+
+build/voxel_lamps_test$(EXESUFFIX): tests/voxel_lamps_test.c src/voxel/voxel_sign.c src/voxel/voxel_sign.h
+	@mkdir -p build
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Werror -Iinclude -Isrc/voxel -DVOXEL_HOST_FILES -DSIGN_MASK_PATH='"build/voxel_lamps_fixture.bin"' tests/voxel_lamps_test.c src/voxel/voxel_sign.c -lm -o $@
+
+verify-night-windows:
+	"$(PYTHON)" tests/voxel_night_test.py --cc "$(HOSTCC)" --assets romfs/voxel/buildings.bin
+
+verify-daynight: build/daynight_test.exe
+	./build/daynight_test.exe
+
+.PHONY: verify-clock-store
+verify-clock-store: build/clock_store_test$(EXESUFFIX)
+	./build/clock_store_test$(EXESUFFIX)
+
+build/clock_store_test$(EXESUFFIX): tests/clock_store_test.c src/3ds_clock_store.c src/3ds_daynight.c src/3ds_pak.c include/3ds_clock_store.h include/3ds_daynight.h
+	@mkdir -p build
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Werror -Drename=CtrTestRename -Iinclude tests/clock_store_test.c src/3ds_clock_store.c src/3ds_daynight.c src/3ds_pak.c -lm -o $@
+
+build/daynight_test.exe: tests/daynight_test.c src/3ds_daynight.c include/3ds_daynight.h include/3ds_platform.h
+	@mkdir -p build
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Werror -Iinclude tests/daynight_test.c src/3ds_daynight.c -lm -o $@
+
+.PHONY: verify-video
+verify-video: build/video_decode_test.exe
+	./build/video_decode_test.exe
+
+build/video_decode_test.exe: tests/video_decode_test.c src/3ds_video_decode.c include/3ds_video.h
+	@mkdir -p build
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Werror -Iinclude tests/video_decode_test.c src/3ds_video_decode.c -o $@
+
+verify: verify-pak
+.PHONY: verify-pak
+verify-pak: build/pak_test.exe tests/make_test_pak.py
+	./build/pak_test.exe build/test.pak $$("$(PYTHON)" tests/make_test_pak.py build/test.pak)
+
+# The console's data-pack builder on this computer (tools/build_hns_release.py
+# checks its pack against the PC builder's).
+build/rombuild_test.exe: tests/rombuild_test.c src/3ds_rombuild.c src/3ds_pak.c include/3ds_rombuild.h include/3ds_pak.h
+	@mkdir -p build
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Werror -Iinclude tests/rombuild_test.c src/3ds_rombuild.c src/3ds_pak.c -o $@
+
+build/pak_test.exe: tests/pak_test.c src/3ds_pak.c include/3ds_pak.h
+	@mkdir -p build
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Werror -Iinclude tests/pak_test.c src/3ds_pak.c -o $@
+
+clean:
+	rm -rf build dist $(TARGET).elf $(TARGET).3dsx $(TARGET).smdh
+
+-include $(OBJECTS:.o=.d)
+
+# An installable CIA of this build (FBI etc.): the game and its RomFS, its own
+# HOME Menu icon and banner; saves stay in sdmc:/3ds/hns3ds/. Needs makerom and
+# bannertool (on PATH, in tools-bin, or MAKEROM= / BANNERTOOL=).
+CIA_TOOLS := $(abspath tools-bin)
+MAKEROM ?= $(firstword $(wildcard $(CIA_TOOLS)/makerom) makerom)
+BANNERTOOL ?= $(firstword $(wildcard $(CIA_TOOLS)/bannertool) bannertool)
+CIA_VERSION := $(firstword $(subst -, ,$(APP_VERSION)))
+# The title's version as FBI shows it, "2117 (2.4.5)": APP_VERSION's own
+# version packed major << 10 | minor << 4 | micro. (-major/-minor/-micro left
+# it 0: makerom took the exheader's remaster version instead.)
+CIA_BUILD := $(shell echo '$(CIA_VERSION)' | awk -F. '$$1 <= 63 && $$2 <= 63 && $$3 <= 15 && NF == 3 { print $$1 * 1024 + $$2 * 16 + $$3; next } { print "bad" }')
+ifeq ($(CIA_BUILD),bad)
+$(error APP_VERSION $(CIA_VERSION) does not fit a 3DS title version: major.minor.micro, at most 63.63.15)
+endif
+cia: dist/HnS3DS.cia
+# The banner: the box art on a GBA box (scripts/gen_cia_banner.py makes it).
+# The icon and titles: the 3DSX's own.
+build/cia_banner.bnr: cia/banner.png assets/artwork/banner-sound.wav
+	@mkdir -p build
+	$(BANNERTOOL) makebanner -i cia/banner.png -a assets/artwork/banner-sound.wav -o $@
+dist/HnS3DS.cia: $(TARGET).3dsx build/cia_banner.bnr $(TARGET).smdh cia/hns3ds.rsf
+	@mkdir -p dist
+	$(MAKEROM) -f cia -o $@ -target t -exefslogo -rsf cia/hns3ds.rsf -elf build/$(TARGET)_3dsx.elf \
+		-banner build/cia_banner.bnr -icon $(TARGET).smdh \
+		-ver $(CIA_BUILD)
+.PHONY: cia
+
+# What the builder needs to write the CIA on the player's computer, none of it
+# game data (builder/emerald3ds_builder/cia.py): the executable without debug
+# symbols, its icon, the banner with the port's own jingle (the development
+# CIA's Gym Badge fanfare is the game's, so a release never carries it), the
+# makerom spec and the engine files of the RomFS. tools/build_release.py puts
+# dist/cia/ into the payload.
+release-cia: release build/cia_banner_release.bnr
+	rm -rf dist/cia
+	@mkdir -p dist/cia
+	$(DEVKITARM)/bin/arm-none-eabi-strip --strip-all -o dist/cia/$(APP_FILE).elf build/$(TARGET)_3dsx.elf
+	cp build/release.smdh dist/cia/$(APP_FILE).smdh
+	cp build/cia_banner_release.bnr dist/cia/banner.bnr
+	cp cia/hns3ds.rsf dist/cia/hns3ds.rsf
+	cp -r build/romfs_release dist/cia/romfs
+	printf '%s\n' '$(CIA_BUILD)' > dist/cia/version.txt
+build/cia_banner_release.bnr: $(RELEASE_ART)/banner.png assets/artwork/banner-jingle.wav
+	@mkdir -p build
+	$(BANNERTOOL) makebanner -i $(RELEASE_ART)/banner.png -a assets/artwork/banner-jingle.wav -o $@
+.PHONY: release-cia

@@ -1,0 +1,900 @@
+# The whole game tree for ARM11, with resources outside the executable.
+#
+# Graphics and map payloads leave the executable through link-time stubs and
+# are resolved at runtime (3ds_assets.c, 3ds_map_loader.c); script bytecode and
+# MP2K song data, whose pointers sit at unaligned offsets, are bundled into
+# reserved regions and relocated at load (scripts/ctr_bundle.py). Map headers,
+# the asset index and the sound bank stay resident.
+#
+# Game translation units are built in ARM state, like the native backend: GCC
+# has no Thumb-1 hard-float VFP ABI on ARMv6K, and libctru is hard-float.
+
+PREPROC := $(abspath $(ROOT)/tools/preproc/preproc$(EXESUFFIX))
+MAPJSON := $(abspath $(ROOT)/tools/mapjson/mapjson$(EXESUFFIX))
+WAV2AGB := $(abspath $(ROOT)/tools/wav2agb/wav2agb$(EXESUFFIX))
+SCANINC := $(abspath $(ROOT)/tools/scaninc/scaninc$(EXESUFFIX))
+GAME_ARCH := $(ARCH)
+ASM_PSEUDO_OP_CONV := sed -e 's/\.4byte/\.int/g;s/\.2byte/\.short/g'
+AS := $(DEVKITARM)/bin/arm-none-eabi-as
+CPPTOOL := $(DEVKITARM)/bin/arm-none-eabi-cpp
+# What the root Makefile passes its data preprocessor (CPPFLAGS there): HnS's
+# scripts test IS_HNS, which follows the version define.
+DATA_CPPFLAGS := -Wno-trigraphs -DMODERN=1 -DTESTING=0 -D$(GAME_VERSION)
+# The game's C files get -DTESTING=0 via GAMEFLAGS, but the .s pipeline never
+# saw it: CPPTOOL gets no -D flags, so GAS evaluated `.if TESTING == FALSE`
+# (which guards every cry sample in sound/direct_sound_data.inc) with TESTING
+# undefined - and GNU as silently drops such blocks with exit 0. Every Cry_X
+# label then landed on one address and all 1159 gCryTable entries pointed at
+# the same empty sample: total cry silence. Define it for the assembler too.
+ASFLAGS := -mcpu=mpcore --defsym MODERN=1 --defsym PORTABLE=1 --defsym UBFIX=1 --defsym PLATFORM_3DS=1 --defsym TESTING=0 -I$(ROOT)
+
+# Game translation units see the port bridge (compat/port_platform.h): the
+# hooks in the shared tree that route resources, scripts and saves to the
+# ARM11 backend are compiled in with PORT_BRIDGE.
+BRIDGE_FLAGS := -DPORT_BRIDGE
+
+# The expansion carries FRLG tilesets whose art differs from the reference
+# drawings the buildings are modelled from; there a model that no longer
+# matches its drawing is skipped and left flat instead of failing the build.
+VOXEL_BUILDINGS_FLAGS := $(if $(wildcard $(ROOT)/include/config/caps.h),--allow-art-mismatch,)
+
+# Host tests compile game-side voxel units and need the same upstream switch
+# the 3DS build uses.
+PORT_EXPANSION_DEF := $(if $(wildcard $(ROOT)/include/config/caps.h),-DPORT_EXPANSION,)
+
+# The compile runs from the repository root (preproc resolves charmap and
+# include paths there), so every search path is absolute.
+FULL_INCLUDES := -iquote $(abspath compat) -iquote $(abspath include) -iquote $(abspath $(ROOT)/include)
+FULL_INCLUDES += -iquote $(abspath $(ROOT)/include/constants) -iquote $(abspath $(ROOT))
+FULLFLAGS := $(filter-out -iquote include -iquote ../include -iquote ../include/constants -iquote ..,$(GAMEFLAGS)) $(FULL_INCLUDES) $(BRIDGE_FLAGS)
+FULLCFLAGS := $(GAME_ARCH) $(filter-out $(ARCH),$(GAMECFLAGS))
+
+ROOT_C_SRCS := $(wildcard $(ROOT)/src/*.c $(ROOT)/src/*/*.c $(ROOT)/src/*/*/*.c)
+# GBA-only link/multiboot programs; 3ds_compat.c provides their entry points.
+ROOT_C_SRCS := $(filter-out $(ROOT)/src/berry_fix_program.c $(ROOT)/src/ereader_screen.c $(ROOT)/src/mystery_gift_menu.c $(ROOT)/src/mystery_event_menu.c,$(ROOT_C_SRCS))
+# The expansion's AGB print library is Thumb-only emulator debug output; the
+# port logs through its own backend instead.
+ROOT_C_SRCS := $(filter-out $(ROOT)/src/libisagbprn.c,$(ROOT_C_SRCS))
+
+ROOT_DATA_SRCS := $(wildcard $(ROOT)/data/*.s)
+ROOT_DATA_SRCS := $(filter-out $(ROOT)/data/multiboot_berry_glitch_fix.s $(ROOT)/data/multiboot_ereader.s \
+	$(ROOT)/data/multiboot_pokemon_colosseum.s $(ROOT)/data/mystery_gift.s,$(ROOT_DATA_SRCS))
+# maps.s is regenerated with externalised layout payloads.
+ROOT_DATA_SRCS := $(filter-out $(ROOT)/data/maps.s,$(ROOT_DATA_SRCS))
+# Script sections are assembled but not linked: their pointers are unaligned,
+# so they move to RomFS and land in a reserved region (gen_script_bundle.py).
+# The expansion moved the battle AI to C and has no data/battle_ai_scripts.s;
+# keep only the sections this tree actually has.
+SCRIPT_DATA_SRCS := $(patsubst $(ROOT)/data/%.s,%,$(wildcard \
+	$(ROOT)/data/battle_ai_scripts.s $(ROOT)/data/battle_anim_scripts.s \
+	$(ROOT)/data/battle_scripts_1.s $(ROOT)/data/battle_scripts_2.s \
+	$(ROOT)/data/contest_ai_scripts.s $(ROOT)/data/event_scripts.s \
+	$(ROOT)/data/field_effect_scripts.s))
+SCRIPT_DATA_OBJS := $(patsubst %,build/root/data/%.o,$(SCRIPT_DATA_SRCS))
+ROOT_DATA_SRCS := $(filter-out $(patsubst %,$(ROOT)/data/%.s,$(SCRIPT_DATA_SRCS)),$(ROOT_DATA_SRCS))
+
+# Voice groups, the song table and the samples come from data/sound_data.s; the
+# song headers themselves are one object per tune, referenced from that table.
+ROOT_MID_SRCS := $(patsubst %.mid,%.s,$(wildcard $(ROOT)/sound/songs/midi/*.mid))
+ROOT_SONG_SRCS := $(wildcard $(ROOT)/sound/songs/*.s) $(ROOT_MID_SRCS)
+# Heart & Soul's GBS songs (sound/songs/gbs/<kind>/*.s): bundled like the others.
+ROOT_SONG_SRCS += $(wildcard $(ROOT)/sound/songs/gbs/*.s $(ROOT)/sound/songs/gbs/*/*.s)
+ROOT_SONG_OBJS := $(patsubst $(ROOT)/%.s,build/root/%.o,$(ROOT_SONG_SRCS))
+ROOT_SOUND_WAV_SRCS := $(wildcard $(ROOT)/sound/direct_sound_samples/*.wav $(ROOT)/sound/direct_sound_samples/*/*.wav)
+ROOT_SOUND_BIN_SRCS := $(patsubst %.wav,%.bin,$(ROOT_SOUND_WAV_SRCS))
+# Optional: a directory of replacement sample .bin files (same names as
+# sound/direct_sound_samples/*.bin). Each file found there is assembled in place
+# of the original sample. Empty by default: the build uses the original samples.
+SAMPLE_OVERLAY_DIR ?=
+SAMPLE_OVERLAY := $(if $(SAMPLE_OVERLAY_DIR),$(wildcard $(abspath $(SAMPLE_OVERLAY_DIR))/*.bin))
+
+FULL_C_OBJS := $(patsubst $(ROOT)/%.c,build/root/%.o,$(ROOT_C_SRCS))
+FULL_DATA_OBJS := $(patsubst $(ROOT)/%.s,build/root/%.o,$(ROOT_DATA_SRCS)) build/root/data/maps.o
+FULL_DATA_OBJS += build/root/3ds_script_blob.o build/root/3ds_script_keep.o
+# The song objects are assembled but not linked, for the same reason the script
+# sections are not: a PATT command puts a 32-bit pointer at whatever offset the
+# preceding bytes leave it on, and 3dsxtool rejects unaligned relocations.
+FULL_DATA_OBJS += build/root/3ds_song_blob.o
+# The expansion's decompressor calls ARM helpers defined in src/decompress_asm.s;
+# assemble them too (the vanilla tree has no such file, so this is a no-op there).
+ROOT_ASM_SRCS := $(wildcard $(ROOT)/src/decompress_asm.s)
+FULL_DATA_OBJS += $(patsubst $(ROOT)/%.s,build/root/%.o,$(ROOT_ASM_SRCS))
+BACKEND_SRCS := src/3ds_assets.c src/3ds_map_loader.c src/3ds_compat.c
+BACKEND_SRCS += src/3ds_game_full.c src/3ds_game_bridge.c src/3ds_script_loader.c
+BACKEND_SRCS += src/3ds_bottom_ui.c
+# The battle's info boxes at the screen's resolution (3ds_battle_hud.h).
+BACKEND_SRCS += src/3ds_battle_hud.c
+# A Heart & Soul GBA save read as it is (3ds_save_import.c, hns698).
+BACKEND_SRCS += src/3ds_save_import.c
+build/bridge/3ds_bottom_ui.o: FULLCFLAGS += -DCTR_APP_VERSION='"$(APP_VERSION)"'
+# The ENHANCEMENTS and CHEATS pages of OPTIONS (include/3ds_extras.h).
+BACKEND_SRCS += src/3ds_extras.c
+# Local wireless play: the emulated Wireless Adapter the game's link code
+# talks to (its radio is src/3ds_local.c).
+BACKEND_SRCS += src/3ds_rfu_adapter.c
+# Heart & Soul's link counter: the session the radio is in (StartLocalLinkSession).
+ifneq ($(PORT_EXPANSION_DEF),)
+BACKEND_SRCS += src/3ds_local_session.c
+endif
+# HnS: no Hoenn per-hour encounter rules (src/3ds_encounter_tables.c); see wild_encounter.c.
+# The frame profiler times the engine's own routines through linker wrappers.
+BACKEND_SRCS += src/3ds_prof_wrap.c
+PROF_WRAPPED := RunTasks AnimateSprites BuildOamBuffer ProcessDma3Requests \
+	LZ77UnCompWram LZ77UnCompVram RLUnCompWram RLUnCompVram CpuSet CpuFastSet DmaSet UpdatePaletteFade
+# The sound engine runs on a worker core; its entry points take the worker's
+# lock (src/3ds_sound.c).
+BACKEND_SRCS += src/3ds_sound.c
+SOUND_WRAPPED := m4aSoundVSync m4aSoundMain m4aSoundInit m4aSoundMode m4aSoundVSyncOn m4aSoundVSyncOff \
+	m4aSongNumStart m4aSongNumStartOrChange m4aSongNumStartOrContinue m4aSongNumStop m4aSongNumContinue \
+	m4aMPlayAllStop m4aMPlayAllContinue m4aMPlayStop m4aMPlayContinue m4aMPlayFadeOut \
+	m4aMPlayFadeOutTemporarily m4aMPlayFadeIn m4aMPlayImmInit m4aMPlayTempoControl \
+	m4aMPlayVolumeControl m4aMPlayPitchControl m4aMPlayPanpotControl m4aMPlayModDepthSet \
+	m4aMPlayLFOSpeedSet MPlayStart MPlayContinue MPlayFadeOut SetPokemonCryVolume \
+	SetPokemonCryPanpot SetPokemonCryPitch SetPokemonCryLength SetPokemonCryRelease \
+	SetPokemonCryProgress SetPokemonCryChorus SetPokemonCryStereo SetPokemonCryPriority \
+	SetPokemonCryTone IsPokemonCryPlaying ClearPokemonCrySongs
+# The field map's changes, announced to the voxel world (src/3ds_map_events.c).
+BACKEND_SRCS += src/3ds_map_events.c
+# Sprites' identities, numbered by sprite.c and completed here.
+BACKEND_SRCS += src/3ds_sprite_ids.c
+# The scene cycling test of phase F2 (empty unless built with CTR_CYCLE_TEST).
+BACKEND_SRCS += src/3ds_cycle_test.c
+# Its flags, e.g. TEST_FLAGS=-DCTR_BATTLE_TEST=SPECIES_SHUCKLE (touch the source to rebuild it).
+build/bridge/3ds_cycle_test.o: FULLCFLAGS += $(TEST_FLAGS)
+MAP_WRAPPED := MapGridSetMetatileIdAt MapGridSetMetatileEntryAt MapGridSetMetatileImpassabilityAt \
+	InitMap InitMapFromSavedGame SetCurrentMapLayout GenerateBattlePyramidFloorLayout \
+	GenerateTrainerHillFloorLayout CameraMove
+LDFLAGS += $(foreach f,$(PROF_WRAPPED) $(SOUND_WRAPPED) $(MAP_WRAPPED),-Wl,--wrap=$(f))
+BACKEND_OBJS := $(patsubst src/%.c,build/bridge/%.o,$(BACKEND_SRCS))
+
+# The voxel overworld is split along the same SDK boundary as the rest of the
+# port: the map, camera, atlas and geometry modules are game translation units
+# (they read gMapHeader and resolve RomFS payloads, and never see libctru),
+# while ctr_voxel.c is native and owns the Citro3D objects.
+ifeq ($(VOXEL),1)
+VOXEL_GAME_SRCS := src/voxel/voxel_world.c src/voxel/voxel_camera.c \
+	src/voxel/voxel_atlas.c src/voxel/voxel_mesh_builder.c src/voxel/voxel_entities.c \
+	src/voxel/voxel_regions.c src/voxel/voxel_tree.c src/voxel/voxel_sign.c \
+	src/voxel/voxel_building.c src/voxel/voxel_relief.c \
+	src/voxel/voxel_arena.c src/voxel/voxel_grade.c src/voxel/voxel_battle.c
+ifeq ($(VOXEL_LIGHTING),1)
+VOXEL_GAME_SRCS += src/voxel/voxel_lighting.c
+endif
+VOXEL_GAME_OBJS := $(patsubst src/voxel/%.c,build/voxel/%.o,$(VOXEL_GAME_SRCS))
+BACKEND_OBJS += $(VOXEL_GAME_OBJS) build/ctr_voxel.o
+ROMFS_SHADER_OUTS := romfs/shaders/voxel.shbin romfs/voxel/regions.bin
+ROMFS_SHADER_OUTS += romfs/voxel/trees.rgba5551
+ROMFS_SHADER_OUTS += romfs/voxel/signposts.bin
+ROMFS_SHADER_OUTS += romfs/voxel/buildings.bin
+ROMFS_SHADER_OUTS += romfs/voxel/relief.bin
+endif
+# New art around the intro's leaves scene (scripts/gen_intro_margins.py).
+ROMFS_SHADER_OUTS += romfs/stage/leaves.bin
+# The bottom screen's battle menus: the port's own art (scripts/gen_battle_art.py).
+ROMFS_SHADER_OUTS += romfs/bottom/battle.bin
+# The battle's info boxes and text box: the port's own art (scripts/gen_battle_hud.py).
+ROMFS_SHADER_OUTS += romfs/battle/hud.bin
+# The painted battle backgrounds (hns638; the fade paintings since hns640):
+# read straight from the user's zip. Since hns693 the user's finished pictures
+# whole, boxes included, in their own 8-bit colours (HBG8): the console no
+# longer finishes them from the ROM (scripts/import_576_bg.py --bins8; the
+# release's named exception, tools/release_audit_allow.toml).
+PAINTED_BG_ZIP := art/HnS_painted_backgrounds_fade_576x176.zip
+PAINTED_BG_NAMES := RockModern SandModern RockSnowModern MountainSnowModern TallGrassModern \
+	LongGrassModern PondWaterModern WaterModern VolcanoModern SnowCaveModern CaveModern \
+	GrayCaveModern CaveWaterModern GrayCaveWaterModern
+ROMFS_SHADER_OUTS += $(PAINTED_BG_NAMES:%=romfs/battle/bg/%.bin)
+
+FULL_OBJECTS := $(FULL_C_OBJS) $(FULL_DATA_OBJS) $(BACKEND_OBJS)
+# The keep table is only referenced from the payload, which is not linked,
+# so it has to be a garbage-collection root or it takes the handlers with it.
+LDFLAGS += -Wl,--undefined=__ctr_script_keep
+
+ROMFS_ASSET_OUTS := romfs/assets/asset_index.bin romfs/assets/asset_map.txt \
+	romfs/assets/asset_ptr_index.bin romfs/assets/asset_ptr_map.txt
+ROMFS_MAP_OUT := romfs/maps/layouts.bin
+ROMFS_SCRIPT_OUTS := romfs/scripts/scripts.bin romfs/scripts/scripts.rel
+ROMFS_SOUND_OUTS := romfs/sound/songs.bin romfs/sound/songs.rel
+ROMFS_GAMEDATA_OUTS := romfs/gamedata/gamedata.bin romfs/gamedata/gamedata.rel
+
+$(FULL_OBJECTS): build/config
+
+# Headers are tracked from the preprocessing stage. It runs from the repository
+# root, so the headers found beside the source come out relative to it (src/):
+# they are made absolute, and only once the compile succeeded, so a failed one
+# never leaves a .d naming paths make cannot find.
+build/root/%.o: $(ROOT)/%.c Makefile full.mk
+	@mkdir -p $(dir $@)
+	cd $(ROOT) && "$(CC)" $(FULLFLAGS) $(FULLCFLAGS) -MMD -MP -MT $@ -MF $(CURDIR)/$(@:.o=.d.tmp) -E -x c $(patsubst $(ROOT)/%,%,$<) \
+		| "$(PREPROC)" -i $(patsubst $(ROOT)/%,%,$<) charmap.txt \
+		| "$(CC)" $(FULLFLAGS) $(FULLCFLAGS) -x c -c -o $(CURDIR)/$@ -
+	@sed -e 's# src/# $(abspath $(ROOT))/src/#g' -e 's#^src/#$(abspath $(ROOT))/src/#' $(@:.o=.d.tmp) > $(@:.o=.d)
+	@rm -f $(@:.o=.d.tmp)
+
+# Screens staged as one whole GBA picture: GBA geometry, and their VBlank
+# callbacks reported to the bridge (compat/ctr_gba_stage.h). The cable car too:
+# built wide, its scene sat in a corner of the screen with black around it.
+CTR_GBA_STAGE_SRCS := intro title_screen credits intro_credits_graphics cable_car rayquaza_scene
+# Heart & Soul's own intro (and the FRLG one it carries): one 240x160 picture
+# like Emerald's, its windows and blend regions set from DISPLAY_WIDTH.
+CTR_GBA_STAGE_SRCS += $(patsubst $(ROOT)/src/%.c,%,$(wildcard $(ROOT)/src/intro_hns.c $(ROOT)/src/intro_frlg.c $(ROOT)/src/credits_hns.c))
+# The expansion's own splash (EXPANSION_INTRO), between the copyright screen and the intro.
+CTR_GBA_STAGE_SRCS += $(patsubst $(ROOT)/src/%.c,%,$(wildcard $(ROOT)/src/expansion_intro.c))
+# The Hall of Fame after the Champion, and the PC's record of it: built wide
+# its 240x160 room sat in the left of the screen with black to its right.
+CTR_GBA_STAGE_SRCS += $(patsubst $(ROOT)/src/%.c,%,$(wildcard $(ROOT)/src/hall_of_fame.c $(ROOT)/src/hall_of_fame_frlg.c))
+CTR_GBA_STAGE_OBJS := $(patsubst %,build/root/src/%.o,$(CTR_GBA_STAGE_SRCS))
+# Heart & Soul's credits and Hall of Fame: magnified to the screen's height,
+# centred, as the battle is. At the GBA's size the credits' still layers were
+# carried out from their edge rows above and below the picture, and showed
+# the last line of text and the bushes' tops repeated there.
+$(patsubst $(ROOT)/src/%.c,build/root/src/%.o,$(wildcard $(ROOT)/src/hall_of_fame.c $(ROOT)/src/hall_of_fame_frlg.c $(ROOT)/src/credits_hns.c)): \
+	FULLCFLAGS += -DCTR_STAGE_ZOOMED
+# Its scenery scrolls, but its margins fade like the intro's.
+build/root/src/cable_car.o: FULLCFLAGS += -DCTR_STAGE_FADED
+# The legendaries' cutscenes (Groudon and Kyogre's fight, Rayquaza's arrival):
+# built wide, they were drawn off in a corner of the screen. Staged and shown
+# as large as the screen holds them, centred.
+build/root/src/rayquaza_scene.o: FULLCFLAGS += -DCTR_STAGE_ZOOMED
+$(CTR_GBA_STAGE_OBJS): FULLCFLAGS += -DCTR_GBA_STAGE -include $(abspath compat/ctr_gba_stage.h)
+$(CTR_GBA_STAGE_OBJS): compat/ctr_gba_stage.h $(ROOT)/include/gba/defines.h
+# GBA screens shown centred, margins only from layers that wrap on the GBA
+# (compat/ctr_gba_centred.h).
+CTR_GBA_CENTRED_SRCS := region_map field_region_map main_menu naming_screen wallclock \
+	pokemon_summary_screen starter_choose shop link berry_blender pokemon_jump dodrio_berry_picking \
+	contest contest_util
+# Heart & Soul's game settings after the naming screen (challenge_menu.c) and its options.
+CTR_GBA_CENTRED_SRCS += $(patsubst $(ROOT)/src/%.c,%,$(wildcard $(ROOT)/src/challenge_menu.c $(ROOT)/src/option_menu.c))
+# The Ruins of Alph's Unown puzzles (sliding_puzzle.c): a GBA screen, built
+# wide it was drawn in the top left corner; shown on the bottom screen, where
+# its pieces are dragged by touch (CTR_CENTRED_PUZZLE).
+CTR_GBA_CENTRED_SRCS += sliding_puzzle
+# Heart & Soul's Pokédex (pokedex_plus_hgss.c): built wide it sat in the
+# top left corner and its start menu dropped below the picture.
+CTR_GBA_CENTRED_SRCS += pokedex_plus_hgss
+# The Battle Frontier's and the Battle Tents' screens: the Factory's rental
+# and swap screens, the Dome's tourney tree and trainer cards, the Frontier
+# Pass, the Pyramid's bag. Built wide they sat in the top left corner.
+CTR_GBA_CENTRED_SRCS += battle_factory_screen battle_dome frontier_pass battle_pyramid_bag
+# The Game Corners' Voltorb Flip (voltorb_flip.c): built wide it sat in the
+# top left corner, as Emerald's slot machine and roulette did before Emerald
+# 3DS v0.5.0 centred them.
+CTR_GBA_CENTRED_SRCS += $(patsubst $(ROOT)/src/%.c,%,$(wildcard $(ROOT)/src/voltorb_flip.c))
+# And the slot machines and the roulette tables of Goldenrod's and Celadon's
+# Game Corners: built wide they were a GBA picture laid out over 400 pixels
+# (the reels' sprites placed and wrapped by the wide DISPLAY_WIDTH).
+CTR_GBA_CENTRED_SRCS += slot_machine roulette
+# ...magnified to the top screen's height, as the battle is.
+$(patsubst %,build/root/src/%.o,battle_factory_screen battle_dome frontier_pass voltorb_flip slot_machine roulette): \
+	FULLCFLAGS += -DCTR_CENTRED_ZOOMED
+# A contest and its results the same: at the GBA's size they were a small
+# picture in the middle of the top screen.
+$(patsubst %,build/root/src/%.o,contest contest_util): FULLCFLAGS += -DCTR_CENTRED_ZOOMED
+# The Battle Pyramid's bag on the bottom screen as the bag from a battle is:
+# over the whole screen, on its light green, taking touches.
+build/root/src/battle_pyramid_bag.o: FULLCFLAGS += -DCTR_CENTRED_PYRAMID_BAG
+CTR_GBA_CENTRED_OBJS := $(patsubst %,build/root/src/%.o,$(CTR_GBA_CENTRED_SRCS))
+$(CTR_GBA_CENTRED_OBJS): FULLCFLAGS += -DCTR_GBA_STAGE -include $(abspath compat/ctr_gba_centred.h)
+$(CTR_GBA_CENTRED_OBJS): compat/ctr_gba_centred.h $(ROOT)/include/gba/defines.h
+# link.c: the communication error screen, whose text windows are as wide as
+# the screen (wider than its layer at 400 pixels: they wrapped and overlapped).
+# berry_blender.c: the Berry Blender, its bowl turned about the middle of the
+# screen (DISPLAY_WIDTH / 2), which at 400 pixels sent it round in circles.
+# pokemon_jump.c, dodrio_berry_picking.c: the wireless minigames, GBA screens
+# drawn in the top left corner of the wide one.
+# contest.c, contest_util.c: a contest and its results, the same; the
+# contest also slid its panels off by DISPLAY_WIDTH and DISPLAY_HEIGHT.
+# Which centred screen each of those is, for how its margins are filled.
+build/root/src/main_menu.o: FULLCFLAGS += -DCTR_CENTRED_MAIN_MENU
+build/root/src/sliding_puzzle.o: FULLCFLAGS += -DCTR_CENTRED_PUZZLE
+# Heart & Soul's Pokédex on the bottom screen, left of the column, as
+# Emerald's is (CtrCentredDexHgss_SetVBlankCallback).
+build/root/src/pokedex_plus_hgss.o: FULLCFLAGS += -DCTR_CENTRED_DEX_HGSS
+# Heart & Soul's professor's speech (and the FRLG one it carries): Emerald's
+# Birch speech rebuilt in its own file, the same layers (sHnsBgTemplate is
+# sBirchBgTemplate), so shown as that screen is.
+HNS_SPEECH_OBJS := $(patsubst $(ROOT)/src/%.c,build/root/src/%.o,$(wildcard $(ROOT)/src/oak_speech_hns.c $(ROOT)/src/oak_speech.c))
+$(HNS_SPEECH_OBJS): FULLCFLAGS += -DCTR_GBA_STAGE -DCTR_CENTRED_MAIN_MENU -include $(abspath compat/ctr_gba_centred.h)
+$(HNS_SPEECH_OBJS): compat/ctr_gba_centred.h $(ROOT)/include/gba/defines.h
+# Heart & Soul's own professor's speech (Oak, derived from Birch's): the same
+# screen, so shown the same way - centred, its sky and band carried on.
+ifneq ($(wildcard $(ROOT)/src/oak_speech_hns.c),)
+CTR_GBA_CENTRED_HNS_OBJS := build/root/src/oak_speech_hns.o
+$(CTR_GBA_CENTRED_HNS_OBJS): FULLCFLAGS += -DCTR_GBA_STAGE -DCTR_CENTRED_MAIN_MENU -include $(abspath compat/ctr_gba_centred.h)
+$(CTR_GBA_CENTRED_HNS_OBJS): compat/ctr_gba_centred.h $(ROOT)/include/gba/defines.h
+endif
+build/root/src/naming_screen.o: FULLCFLAGS += -DCTR_CENTRED_NAMING
+build/root/src/wallclock.o: FULLCFLAGS += -DCTR_CENTRED_CLOCK
+build/root/src/starter_choose.o: FULLCFLAGS += -DCTR_CENTRED_STARTER
+build/root/src/shop.o: FULLCFLAGS += -DCTR_CENTRED_SHOP
+build/root/src/berry_blender.o: FULLCFLAGS += -DCTR_CENTRED_BLENDER
+# On the bottom screen, as the PC's boxes it is mostly opened from.
+build/root/src/pokemon_summary_screen.o: FULLCFLAGS += -DCTR_CENTRED_SUMMARY
+# The PokéNav: every screen of it laid out for the GBA screen, shown whole on
+# the bottom screen. pokenav.c installs all of its VBlank callbacks.
+CTR_GBA_POKENAV_SRCS := $(patsubst $(ROOT)/src/%.c,%,$(wildcard $(ROOT)/src/pokenav*.c))
+CTR_GBA_POKENAV_OBJS := $(patsubst %,build/root/src/%.o,$(CTR_GBA_POKENAV_SRCS))
+$(CTR_GBA_POKENAV_OBJS): FULLCFLAGS += -DCTR_GBA_STAGE
+$(CTR_GBA_POKENAV_OBJS): $(ROOT)/include/gba/defines.h
+build/root/src/pokenav.o: FULLCFLAGS += -DCTR_CENTRED_POKENAV -include $(abspath compat/ctr_gba_centred.h)
+build/root/src/pokenav.o: compat/ctr_gba_centred.h
+# The PC's boxes: laid out for the GBA screen, shown on the bottom screen too.
+build/root/src/pokemon_storage_system.o: FULLCFLAGS += -DCTR_GBA_STAGE -DCTR_CENTRED_STORAGE \
+	-include $(abspath compat/ctr_gba_centred.h)
+build/root/src/pokemon_storage_system.o: compat/ctr_gba_centred.h $(ROOT)/include/gba/defines.h
+# The bag as the game draws it, on the bottom screen: left of the column when
+# opened from the field, over the whole screen from a battle, a shop, the PC.
+build/root/src/item_menu.o: FULLCFLAGS += -DCTR_GBA_STAGE -DCTR_CENTRED_BAG \
+	-include $(abspath compat/ctr_gba_centred.h)
+build/root/src/item_menu.o: compat/ctr_gba_centred.h $(ROOT)/include/gba/defines.h
+# A trade, its menu and the trade itself, laid out for the GBA screen and
+# shown over the whole bottom screen.
+build/root/src/trade.o: FULLCFLAGS += -DCTR_GBA_STAGE -DCTR_CENTRED_TRADE \
+	-include $(abspath compat/ctr_gba_centred.h)
+build/root/src/trade.o: compat/ctr_gba_centred.h $(ROOT)/include/gba/defines.h
+# The party menu as the game draws it, on the bottom screen: left of the
+# column from the field, over the whole screen from a battle, a contest or a
+# facility.
+build/root/src/party_menu.o: FULLCFLAGS += -DCTR_GBA_STAGE -DCTR_CENTRED_PARTY \
+	-include $(abspath compat/ctr_gba_centred.h)
+build/root/src/party_menu.o: compat/ctr_gba_centred.h $(ROOT)/include/gba/defines.h
+# The Pokédex as the game draws it, left of the column: its list, search,
+# entries, area, cry and size screens. pokedex.c installs their VBlank
+# callbacks.
+CTR_GBA_DEX_OBJS := $(patsubst %,build/root/src/%.o,pokedex pokedex_area_screen pokedex_area_region_map \
+	pokedex_cry_screen)
+$(CTR_GBA_DEX_OBJS): FULLCFLAGS += -DCTR_GBA_STAGE
+$(CTR_GBA_DEX_OBJS): $(ROOT)/include/gba/defines.h
+build/root/src/pokedex.o: FULLCFLAGS += -DCTR_CENTRED_POKEDEX -include $(abspath compat/ctr_gba_centred.h)
+build/root/src/pokedex.o: compat/ctr_gba_centred.h
+# The battle scene: one 240x160 composition whose sprites, windows, scanline
+# tables and BG pages are all laid out for the GBA screen, shown 1:1 and filled
+# out to the whole top screen by the compositor (compat/ctr_gba_battle.h).
+# The evolution scene is the battle's: its text box, its backgrounds and the
+# mon at the middle of a 240x160 screen. Built as a wide screen it was drawn
+# off the left of the top screen, half of the mon on a black screen. The egg
+# hatching is laid out the same way, and built wide it was drawn the same:
+# its text box and backgrounds repeated across a black screen.
+CTR_GBA_BATTLE_SRCS := battle_main battle_bg battle_intro battle_interface battle_gfx_sfx_util \
+	battle_controllers battle_controller_player battle_controller_opponent \
+	battle_controller_link_opponent battle_controller_link_partner battle_controller_player_partner \
+	battle_controller_recorded_opponent battle_controller_recorded_player battle_controller_safari \
+	battle_controller_wally battle_message battle_script_commands battle_util battle_util2 \
+	battle_tv battle_arena battle_palace battle_ai_script_commands battle_ai_switch_items \
+	pokeball reshow_battle_screen evolution_scene evolution_graphics egg_hatch \
+	$(patsubst $(ROOT)/src/%.c,%,$(wildcard $(ROOT)/src/battle_anim*.c))
+CTR_GBA_BATTLE_OBJS := $(patsubst %,build/root/src/%.o,$(CTR_GBA_BATTLE_SRCS))
+$(CTR_GBA_BATTLE_OBJS): FULLCFLAGS += -DCTR_GBA_STAGE -include $(abspath compat/ctr_gba_battle.h)
+$(CTR_GBA_BATTLE_OBJS): compat/ctr_gba_battle.h $(ROOT)/include/gba/defines.h
+# The battle transitions: GBA windows and scanline tables, shown over the field
+# at the battle scene's scale (compat/ctr_gba_transition.h).
+CTR_GBA_TRANSITION_SRCS := battle_transition battle_transition_frontier
+CTR_GBA_TRANSITION_OBJS := $(patsubst %,build/root/src/%.o,$(CTR_GBA_TRANSITION_SRCS))
+$(CTR_GBA_TRANSITION_OBJS): FULLCFLAGS += -DCTR_GBA_STAGE -include $(abspath compat/ctr_gba_transition.h)
+$(CTR_GBA_TRANSITION_OBJS): compat/ctr_gba_transition.h $(ROOT)/include/gba/defines.h
+# preproc truncates this translation unit to zero bytes (a known tool bug also
+# hit by the DS build). It has no charmap string literals, so it is safe to skip.
+build/root/src/field_camera.o: $(ROOT)/src/field_camera.c Makefile full.mk
+	@mkdir -p $(dir $@)
+	"$(CC)" $(FULLFLAGS) $(FULLCFLAGS) -MMD -MP -c $< -o $@
+
+build/root/data/maps.o: build/maps.s build/map_layouts.inc $(ROOT)/data/layouts/layouts_table.inc \
+		$(ROOT)/data/maps/headers.inc $(ROOT)/data/maps/groups.inc $(ROOT)/data/maps/connections.inc
+	@mkdir -p $(dir $@)
+	@$(call scan_data_deps,3ds_port/build/maps.s)
+	cd $(ROOT) && "$(PREPROC)" 3ds_port/build/maps.s charmap.txt | "$(CPPTOOL)" $(DATA_CPPFLAGS) -Iinclude -I. - \
+		| "$(PREPROC)" -ie 3ds_port/build/maps.s charmap.txt | $(ASM_PSEUDO_OP_CONV) \
+		| "$(AS)" $(ASFLAGS) -o $(CURDIR)/$@
+
+# What a data file .includes and #includes, listed by scaninc as the root
+# Makefile does (preproc expands .include itself, so as --MD sees nothing):
+# absolute paths, each with an empty rule like -MP's (a Windows scaninc ends
+# its lines with CR). Listed before assembling, so a scaninc that cannot run
+# stops the build before the object exists.
+scan_data_deps = cd $(ROOT) && "$(SCANINC)" -I include -I "" $(1) \
+	| awk '{ sub(/\r$$/, "") } NF { print "$@: $(abspath $(ROOT))/" $$0; print "$(abspath $(ROOT))/" $$0 ":" }' > $(CURDIR)/$(@:.o=.d)
+
+build/root/data/%.o: $(ROOT)/data/%.s Makefile full.mk
+	@mkdir -p $(dir $@)
+	@$(call scan_data_deps,data/$*.s)
+	cd $(ROOT) && "$(PREPROC)" data/$*.s charmap.txt | "$(CPPTOOL)" $(DATA_CPPFLAGS) -Iinclude -I. - \
+		| "$(PREPROC)" -ie data/$*.s charmap.txt | $(ASM_PSEUDO_OP_CONV) \
+		| "$(AS)" $(ASFLAGS) -o $(CURDIR)/$@
+
+# Port-only assembly in the game's src/ (the expansion's decompress_asm.s).
+# It has no charmap literals, so it is assembled directly.
+build/root/src/%.o: $(ROOT)/src/%.s Makefile full.mk
+	@mkdir -p $(dir $@)
+	"$(AS)" $(ASFLAGS) -o $@ $<
+
+# The samples are .incbin'd from paths relative to the repository root, and the
+# generic data rule already assembles from there. Only the dependency is new,
+# unless a sample overlay redirects some of the .incbin paths.
+ifeq ($(SAMPLE_OVERLAY),)
+build/root/data/sound_data.o: $(ROOT_SOUND_BIN_SRCS)
+else
+SAMPLE_OVERLAY_SED := $(foreach f,$(SAMPLE_OVERLAY),-e 's\#"sound/direct_sound_samples/\(cries/\)\{0,1\}$(notdir $(f))"\#"$(f)"\#')
+build/root/data/sound_data.o: $(ROOT)/data/sound_data.s $(ROOT_SOUND_BIN_SRCS) $(SAMPLE_OVERLAY) Makefile full.mk
+	@mkdir -p $(dir $@)
+	@$(call scan_data_deps,data/sound_data.s)
+	cd $(ROOT) && "$(PREPROC)" data/sound_data.s charmap.txt | "$(CPPTOOL)" $(DATA_CPPFLAGS) -Iinclude -I. - 		| "$(PREPROC)" -ie data/sound_data.s charmap.txt | $(ASM_PSEUDO_OP_CONV) 		| sed $(SAMPLE_OVERLAY_SED) | "$(AS)" $(ASFLAGS) -o $(CURDIR)/$@
+endif
+
+build/root/sound/songs/%.o: $(ROOT)/sound/songs/%.s
+	@mkdir -p $(dir $@)
+	$(ASM_PSEUDO_OP_CONV) $< | "$(AS)" $(ASFLAGS) -I$(ROOT)/sound --MD $(@:.o=.d) -o $@
+
+# mid2agb takes per-song options from sound/songs/midi/midi.cfg, which the root
+# Makefile already parses. Duplicating that parsing here would be a second place
+# for the options to drift, so the conversion is delegated to it - in one call
+# for every song, because each recursive make parses the whole root Makefile.
+ROOT_MID_DEPS := $(wildcard $(ROOT)/sound/songs/midi/*.mid) $(ROOT)/sound/songs/midi/midi.cfg
+build/midi.stamp: $(ROOT_MID_DEPS) | build/graphics.stamp
+	+$(MAKE) -C $(ROOT) $(HNS_ROOT_MAKE_VARS) $(patsubst $(ROOT)/%,%,$(ROOT_MID_SRCS))
+	@mkdir -p build
+	@touch $@
+# Order-only: the root make leaves an up-to-date .s untouched, so the stamp is
+# always newer than the songs it made, and a normal prerequisite would remake
+# all 420 song objects on every run - in a fresh release tree while the sound
+# bundle read them, which left two song headers without relocations.
+$(ROOT_MID_SRCS): | build/midi.stamp ;
+.SECONDARY: $(ROOT_MID_SRCS)
+
+# Per-map header/events/connections includes, generated by mapjson for any map
+# that does not have them yet (a fresh upstream tree has none). The root-make
+# steps above can rewrite the same files through `mapjson groups`, so this runs
+# after them to keep the two writers from racing.
+build/map_includes.stamp: $(wildcard $(ROOT)/data/maps/*/map.json) $(ROOT)/data/layouts/layouts.json | build/graphics.stamp
+	+$(MAKE) -C $(ROOT) $(HNS_ROOT_MAKE_VARS) include/constants/map_groups.h data/maps/groups.inc data/maps/headers.inc data/maps/connections.inc data/maps/events.inc
+# mapjson reads include/constants/map_groups.h via a path relative to its
+# working directory (mapjson.cpp:206), as does the root Makefile; run from
+# the tree root, not 3ds_port/, or every map fails to generate.
+	cd $(abspath $(ROOT)) && MAP_VERSION=$(MAP_VERSION) "$(PYTHON)" $(abspath $(SCRIPTS))/gen_missing_map_includes.py
+	@mkdir -p build
+	@touch $@
+build/root/data/map_events.o build/root/data/maps.o: build/map_includes.stamp
+
+# Sample conversion, with the flags the root audio_rules.mk uses.
+$(WAV2AGB): $(wildcard $(ROOT)/tools/wav2agb/*.cpp $(ROOT)/tools/wav2agb/*.h)
+	$(MAKE) -C $(ROOT)/tools/wav2agb
+
+$(ROOT)/sound/direct_sound_samples/cries/%.bin: $(ROOT)/sound/direct_sound_samples/cries/%.wav | $(WAV2AGB)
+	"$(WAV2AGB)" -b -c -l 1 --no-pad $< $@
+
+$(ROOT)/sound/direct_sound_samples/%.bin: $(ROOT)/sound/direct_sound_samples/%.wav | $(WAV2AGB)
+	"$(WAV2AGB)" -b $< $@
+
+build/root/data/map_events.o: $(ROOT)/data/map_events.s $(ROOT)/data/maps/events.inc
+build/root/data/event_scripts.o: $(ROOT)/data/script_cmd_table.inc $(ROOT)/data/specials.inc
+build/root/data/battle_anim_scripts.o: $(ROOT)/asm/macros/battle_anim_script.inc $(ROOT)/include/constants/battle_anim.h
+
+build/bridge/%.o: src/%.c Makefile full.mk include/3ds_assets.h compat/port_platform.h
+	@mkdir -p $(dir $@)
+	"$(CC)" $(FULLFLAGS) $(FULLCFLAGS) -MMD -MP -c $< -o $@
+
+build/voxel/%.o: src/voxel/%.c Makefile full.mk
+	@mkdir -p $(dir $@)
+	"$(CC)" $(FULLFLAGS) $(FULLCFLAGS) -iquote $(abspath src/voxel) -MMD -MP -c $< -o $@
+
+# Native translation unit: libctru headers, no game headers, -Werror like the
+# rest of the platform code.
+build/ctr_voxel.o: src/voxel/ctr_voxel.c Makefile full.mk
+	@mkdir -p $(dir $@)
+	"$(CC)" $(CPPFLAGS) $(CFLAGS) -Isrc/voxel -MMD -MP -c $< -o $@
+
+romfs/shaders/voxel.shbin: src/voxel/voxel.v.pica
+	@mkdir -p $(dir $@)
+	$(DEVKITPRO)/tools/bin/picasso -o $@ $<
+
+build/maps.s build/map_layouts.inc $(ROMFS_MAP_OUT) &: $(SCRIPTS)/gen_map_data.py \
+		$(ROOT)/data/maps.s $(ROOT)/data/layouts/layouts.inc \
+		$(wildcard $(ROOT)/data/layouts/*/*.bin)
+	@mkdir -p build romfs/maps
+	"$(PYTHON)" $(SCRIPTS)/gen_map_data.py --port-dir . --fs-dir romfs
+
+# The asset index maps the linker's INCBIN stub addresses to RomFS files, so it
+# is generated from the finished ELF and does not feed back into the link.
+$(ROMFS_ASSET_OUTS) &: $(TARGET).elf $(SCRIPTS)/gen_asset_table.py
+	@mkdir -p romfs/assets
+	PORT_ROOT_MAKE_VARS="$(HNS_ROOT_MAKE_VARS)" PORT_SCAN_CPP='"$(CC)" $(FULLFLAGS) $(FULLCFLAGS) -DCTR_ASSET_SCAN -w' \
+		"$(PYTHON)" $(SCRIPTS)/gen_asset_table.py --port-dir . --map build/$(TARGET).map \
+		--fs-dir romfs --uri-prefix ""
+	"$(PYTHON)" scripts/verify_assets.py --fs-dir romfs
+
+# The reserved region must exist before the link; the payload needs the link.
+build/3ds_script_blob.s build/3ds_script_keep.s &: $(SCRIPT_DATA_OBJS) scripts/gen_script_bundle.py 		scripts/ctr_bundle.py
+	"$(PYTHON)" scripts/gen_script_bundle.py --port-dir . --blob
+
+build/3ds_song_blob.s: $(ROOT_SONG_OBJS) scripts/gen_sound_bundle.py scripts/ctr_bundle.py
+	"$(PYTHON)" scripts/gen_sound_bundle.py --port-dir . --blob
+
+build/root/3ds_script_%.o: build/3ds_script_%.s
+	@mkdir -p $(dir $@)
+	"$(AS)" $(ASFLAGS) -o $@ $<
+
+build/root/3ds_song_blob.o: build/3ds_song_blob.s
+	@mkdir -p $(dir $@)
+	"$(AS)" $(ASFLAGS) -o $@ $<
+
+$(ROMFS_SCRIPT_OUTS) &: $(TARGET).elf $(SCRIPT_DATA_OBJS) scripts/gen_script_bundle.py
+	@mkdir -p romfs/scripts
+	"$(PYTHON)" scripts/gen_script_bundle.py --port-dir . --bundle --out-dir romfs/scripts
+	"$(PYTHON)" scripts/verify_scripts.py --elf $(TARGET).elf --out-dir romfs/scripts
+
+$(ROMFS_SOUND_OUTS) &: $(TARGET).elf $(ROOT_SONG_OBJS) scripts/gen_sound_bundle.py
+	@mkdir -p romfs/sound
+	"$(PYTHON)" scripts/gen_sound_bundle.py --port-dir . --bundle --out-dir romfs/sound
+	"$(PYTHON)" scripts/verify_scripts.py --elf $(TARGET).elf --out-dir romfs/sound 		--tag verify_songs --magic C3AB --payload songs.bin --reloc songs.rel 		--blob-symbol __ctr_song_blob --require mus_dummy --require mus_littleroot --song-headers
+
+# The game's linked read-only data: identical layout in both links, contents
+# from the image, reserved NOLOAD in the executable.
+$(ROMFS_GAMEDATA_OUTS) &: build/gamedata_image.elf $(TARGET).elf scripts/gen_gamedata_bundle.py scripts/ctr_bundle.py
+	"$(PYTHON)" scripts/gen_gamedata_bundle.py --image build/gamedata_image.elf --elf $(TARGET).elf \
+		--out-dir romfs/gamedata
+
+# Host world/atlas fixtures include global.h's generated map constants.
+$(MAPJSON): $(wildcard $(ROOT)/tools/mapjson/*.cpp $(ROOT)/tools/mapjson/*.h)
+	$(MAKE) -C $(ROOT)/tools/mapjson
+
+$(ROOT)/include/constants/map_groups.h: $(ROOT)/data/maps/map_groups.json $(wildcard $(ROOT)/data/maps/*/map.json) | $(MAPJSON)
+	"$(MAPJSON)" groups $(MAP_VERSION) $< $(ROOT)/data/maps $(ROOT)/include/constants
+
+$(ROOT)/include/constants/layouts.h: $(ROOT)/data/layouts/layouts.json | $(MAPJSON)
+	"$(MAPJSON)" layouts $(MAP_VERSION) $< $(ROOT)/data/layouts $(ROOT)/include/constants
+
+HOST_MAP_HEADERS := $(ROOT)/include/constants/map_groups.h $(ROOT)/include/constants/layouts.h
+
+.PHONY: map-includes
+map-includes:
+	cd $(abspath $(ROOT)) && MAP_VERSION=$(MAP_VERSION) "$(PYTHON)" $(abspath $(SCRIPTS))/gen_missing_map_includes.py
+
+-include $(BACKEND_OBJS:.o=.d)
+# The Makefile's $(OBJECTS:.o=.d) already covers FULL_OBJECTS.
+-include $(SCRIPT_DATA_OBJS:.o=.d) $(ROOT_SONG_OBJS:.o=.d)
+
+# Voxel generators read converted tiles/palettes directly. On a fresh checkout
+# those files do not exist until the asset stage, which runs after the link.
+# Build the shared inputs before any generator (one recursive make, not one
+# process per palette). Include the intro image for the same reason.
+VOXEL_GFX_SOURCES := $(wildcard $(ROOT)/data/tilesets/primary/*/tiles.png $(ROOT)/data/tilesets/secondary/*/tiles.png)
+VOXEL_GFX_SOURCES += $(wildcard $(ROOT)/data/tilesets/primary/*/palettes/*.pal $(ROOT)/data/tilesets/secondary/*/palettes/*.pal)
+VOXEL_GFX_SOURCES += $(wildcard $(ROOT)/graphics/intro/scene_1/bg.png)
+# The tileset animations a model's texels follow (voxel_building_specs.py
+# FOUNTAIN_ANIM: Rustboro's fountain).
+VOXEL_GFX_SOURCES += $(wildcard $(ROOT)/data/tilesets/secondary/rustboro/anim/fountain/*.png)
+VOXEL_GFX_OUTPUTS := $(patsubst %.png,%.4bpp,$(filter %.png,$(VOXEL_GFX_SOURCES)))
+VOXEL_GFX_OUTPUTS += $(patsubst %.pal,%.gbapal,$(filter %.pal,$(VOXEL_GFX_SOURCES)))
+# One graphics prerequisite avoids a grouped rule with millions of repeated
+# edges for the expansion's much larger tileset collection.
+romfs/voxel/regions.bin romfs/voxel/signposts.bin romfs/voxel/buildings.bin romfs/voxel/relief.bin romfs/stage/leaves.bin: | build/graphics.stamp
+
+# The port's host generators read the tree's own art (tilesets and the intro
+# scene). The root Makefile owns the .4bpp/.gbapal rules and the port build
+# does not include them, so ask it for exactly the files the port needs. This
+# also gives a fresh `bootstrap --make` tree its generated graphics.
+PORT_ART_TARGETS := $(patsubst $(ROOT)/%.png,$(ROOT)/%.4bpp,$(wildcard $(ROOT)/data/tilesets/*/*/tiles.png))
+PORT_ART_TARGETS += $(patsubst $(ROOT)/%.pal,$(ROOT)/%.gbapal,$(wildcard $(ROOT)/data/tilesets/*/*/palettes/*.pal))
+PORT_ART_TARGETS += $(ROOT)/graphics/intro/scene_1/bg.4bpp
+PORT_ART_TARGETS += $(VOXEL_GFX_OUTPUTS)
+# The expansion generates the Move Reminder's tutor table from JSON with a root
+# Makefile rule; game code includes it, so the port build must ask for it too.
+ifneq ($(wildcard $(ROOT)/src/data/pokemon/special_movesets.json),)
+PORT_ART_TARGETS += $(ROOT)/src/data/tutor_moves.h
+endif
+ifneq ($(wildcard $(ROOT)/tools/learnset_helpers/make_teachables.py),)
+PORT_ART_TARGETS += $(ROOT)/src/data/pokemon/teachable_learnsets.h
+endif
+.PHONY: build/graphics.stamp
+build/graphics.stamp: FORCE
+	@mkdir -p build
+	$(file >build/port_art.mk,.PHONY: port-art)
+	$(file >>build/port_art.mk,port-art: $(sort $(patsubst $(ROOT)/%,%,$(PORT_ART_TARGETS))))
+	+$(MAKE) -C $(ROOT) $(HNS_ROOT_MAKE_VARS) -f Makefile -f $(abspath build/port_art.mk) port-art
+	@touch $@
+
+# The bottom screen's battle menus and the battle HUD art: built with or without voxels.
+# art/battle_backdrop.png, when there, is the backdrop (painted; 320x240).
+BATTLE_BACKDROP := $(wildcard art/battle_backdrop.png)
+FIELD_COLUMN := $(wildcard art/field_column.png)
+romfs/bottom/battle.bin: scripts/gen_battle_art.py $(BATTLE_BACKDROP) $(FIELD_COLUMN)
+	@mkdir -p $(@D)
+	"$(PYTHON)" scripts/gen_battle_art.py --output $@ $(if $(BATTLE_BACKDROP),--backdrop $(BATTLE_BACKDROP)) $(if $(FIELD_COLUMN),--column $(FIELD_COLUMN))
+
+build/painted_bg.made: $(PAINTED_BG_ZIP) scripts/import_576_bg.py
+	@mkdir -p $(@D) romfs/battle/bg
+	rm -f romfs/battle/bg/*.bin romfs/battle/bg/.made
+	"$(PYTHON)" scripts/import_576_bg.py --bins8 $(PAINTED_BG_ZIP) romfs/battle/bg
+	@touch $@
+
+$(PAINTED_BG_NAMES:%=romfs/battle/bg/%.bin): build/painted_bg.made
+	@test -f $@
+
+romfs/battle/hud.bin: scripts/gen_battle_hud.py Makefile $(wildcard art/hud/*.png)
+	@mkdir -p $(@D)
+	"$(PYTHON)" scripts/gen_battle_hud.py --output $@ $(HUD_ARGS)
+
+ifeq ($(VOXEL),1)
+# What every cell of every layout IS (the console reads its signposts).
+# Solved on the host because it needs the map's warps, its neighbours and a
+# look at every metatile's own pixels, and none of that fits in a frame.
+# Depends on the header because the generator parses the role names out of it
+# rather than keeping a copy that could drift.
+romfs/voxel/regions.bin: scripts/gen_voxel_regions.py scripts/voxel_cells.py scripts/voxel_art.py \
+		src/voxel/voxel_regions.h \
+		$(ROOT)/data/layouts/layouts.json | build/graphics.stamp
+	@mkdir -p $(@D)
+	"$(PYTHON)" scripts/gen_voxel_regions.py
+
+romfs/voxel/signposts.bin: scripts/gen_voxel_sign_masks.py scripts/voxel_sign_mask.py \
+		scripts/voxel_cells.py scripts/voxel_art.py romfs/voxel/regions.bin
+	@mkdir -p $(@D)
+	"$(PYTHON)" scripts/gen_voxel_sign_masks.py
+
+romfs/voxel/trees.rgba5551: scripts/gen_voxel_trees.py \
+		assets/voxel/trees/tree_crown.png assets/voxel/trees/tree_trunk.png \
+		assets/voxel/trees/tree_small_crown.png assets/voxel/trees/tree_small_trunk.png 		assets/voxel/trees/tree_2_small_crown.png assets/voxel/trees/tree_2_small_trunk.png
+	@mkdir -p $(@D)
+	"$(PYTHON)" scripts/gen_voxel_trees.py --output $@
+
+# Buildings modelled from their own drawing. The generator renders every model
+# in the GBA's projection and refuses to write one that differs from its art
+# by a single pixel, so a spec that stops matching fails the build here
+# (--verify: the release builder only exports, checked by the CRC of this
+# file). So does a room's interior lint (scripts/voxel_defect_scan.py on its
+# pieces): a fault the allowlist (assets/voxel/interior_lint_allow.toml) does
+# not accept with its reason, or an entry in it that finds no fault any more,
+# in any room - see build/buildings/interior_lint.txt.
+# verify-voxel-buildings runs the proofs alone, even when the file is
+# up to date: the release build asks for it.
+romfs/voxel/buildings.bin: scripts/gen_voxel_buildings.py scripts/voxel_building.py scripts/voxel_night.py \
+		scripts/voxel_building_specs.py scripts/voxel_bridge.py scripts/dump_region_art.py scripts/voxel_props.py \
+		scripts/voxel_relief_fixes.py assets/voxel/relief_fixes.json \
+		scripts/voxel_defect_scan.py assets/voxel/interior_lint_allow.toml \
+		$(ROOT)/data/layouts/layouts.json
+	@mkdir -p $(@D)
+	"$(PYTHON)" scripts/gen_voxel_buildings.py --verify --output $@ $(VOXEL_BUILDINGS_FLAGS)
+
+.PHONY: verify-voxel-buildings
+verify-voxel-buildings:
+	"$(PYTHON)" scripts/gen_voxel_buildings.py --verify $(VOXEL_BUILDINGS_FLAGS)
+
+# Terrain relief read off the drawing: gen_voxel_relief.py explains it.
+romfs/voxel/relief.bin: scripts/gen_voxel_relief.py scripts/voxel_cells.py scripts/voxel_props.py \
+		scripts/voxel_art.py scripts/voxel_building.py scripts/dump_region_art.py \
+		scripts/voxel_relief_fixes.py scripts/voxel_terraces.py assets/voxel/relief_fixes.json \
+		$(ROOT)/data/layouts/layouts.json
+	@mkdir -p $(@D)
+	"$(PYTHON)" scripts/gen_voxel_relief.py --output $@
+
+romfs/stage/leaves.bin: scripts/gen_intro_margins.py $(ROOT)/graphics/intro/scene_1/bg.4bpp \
+		$(wildcard $(ROOT)/graphics/intro/scene_1/bg?_map.bin)
+	@mkdir -p $(@D)
+	"$(PYTHON)" scripts/gen_intro_margins.py --output $@
+
+HOST_VOXEL_DEFS := -D'PORT_LOG(...)=((void)0)' -DVOXEL_HOST_FILES
+
+.PHONY: verify-voxel-trees
+verify: verify-voxel-world
+.PHONY: verify-voxel-world
+verify-voxel-world: build/voxel_world_hash_test.exe
+	./build/voxel_world_hash_test.exe
+
+build/voxel_world_hash_test.exe: tests/voxel_world_hash_test.c src/voxel/voxel_world.c src/voxel/voxel_world.h $(HOST_MAP_HEADERS)
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=gnu99 -O2 -DPORTABLE -DMODERN=1 -D__INTELLISENSE__ $(PORT_EXPANSION_DEF) \
+		-iquote compat -iquote ../include -Isrc/voxel tests/voxel_world_hash_test.c -o $@
+
+verify: verify-voxel-arena
+.PHONY: verify-voxel-arena
+verify-voxel-arena: build/voxel_arena_test.exe
+	./build/voxel_arena_test.exe
+
+build/voxel_arena_test.exe: tests/voxel_arena_test.c src/voxel/voxel_arena.c src/voxel/voxel_arena.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Werror tests/voxel_arena_test.c -o $@
+
+verify: verify-voxel-atlas
+.PHONY: verify-voxel-atlas
+verify-voxel-atlas: build/voxel_atlas_test.exe
+	./build/voxel_atlas_test.exe
+
+build/voxel_atlas_test.exe: tests/voxel_atlas_test.c src/voxel/voxel_atlas.c src/voxel/voxel_atlas.h \
+        src/3ds_video_decode.c src/voxel/voxel_grade.c src/voxel/voxel_grade.h $(HOST_MAP_HEADERS)
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=gnu99 -O2 -DPORTABLE -DMODERN=1 -D__INTELLISENSE__ \
+		-iquote compat -iquote ../include -Iinclude -Isrc/voxel tests/voxel_atlas_test.c src/voxel/voxel_grade.c -o $@
+
+verify: verify-voxel-trees
+verify-voxel-trees: build/voxel_tree_test.exe
+	./build/voxel_tree_test.exe
+
+build/voxel_tree_test.exe: tests/voxel_tree_test.c src/voxel/voxel_tree.c \
+		tests/voxel_tileset_fixture.h \
+		src/voxel/voxel_mesh_builder.c src/voxel/voxel_sign.c \
+		src/voxel/voxel_tree.h src/voxel/voxel_mesh_builder.h \
+		src/voxel/voxel_world.h src/voxel/voxel_atlas.h src/voxel/voxel_regions.h \
+		src/voxel/voxel_building.c src/voxel/voxel_relief.c src/voxel/voxel_grade.c src/3ds_video_decode.c
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Werror -Iinclude -Isrc/voxel \
+		-iquote ../include \
+		tests/voxel_tree_test.c src/voxel/voxel_tree.c \
+		src/voxel/voxel_mesh_builder.c src/voxel/voxel_sign.c \
+		src/voxel/voxel_building.c src/voxel/voxel_relief.c src/voxel/voxel_grade.c src/3ds_video_decode.c $(HOST_VOXEL_DEFS) -lm -o $@
+
+.PHONY: verify-voxel-lighting
+verify: verify-voxel-lighting
+verify-voxel-lighting: build/voxel_lighting_on_test.exe build/voxel_lighting_off_test.exe
+	./build/voxel_lighting_on_test.exe
+	./build/voxel_lighting_off_test.exe
+
+LIGHTING_TEST_SRCS := tests/voxel_lighting_test.c src/voxel/voxel_lighting.c src/voxel/voxel_sign.c \
+	src/voxel/voxel_mesh_builder.c src/voxel/voxel_tree.c src/voxel/voxel_relief.c
+LIGHTING_TEST_HEADERS := src/voxel/voxel_lighting.h src/voxel/voxel_mesh_builder.h \
+	tests/voxel_tileset_fixture.h \
+	src/voxel/voxel_world.h src/voxel/voxel_regions.h src/voxel/voxel_atlas.h src/voxel/voxel_tree.h \
+	src/voxel/voxel_building.h
+build/voxel_lighting_on_test.exe: $(LIGHTING_TEST_SRCS) $(LIGHTING_TEST_HEADERS)
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Werror -DCTR_VOXEL_LIGHTING=1 -DVOXEL_LIGHTING_TESTS -Isrc/voxel \
+		-iquote ../include $(HOST_VOXEL_DEFS) $(LIGHTING_TEST_SRCS) -lm -o $@
+build/voxel_lighting_off_test.exe: $(LIGHTING_TEST_SRCS) $(LIGHTING_TEST_HEADERS)
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Werror -DCTR_VOXEL_LIGHTING=0 -Isrc/voxel \
+		-iquote ../include $(HOST_VOXEL_DEFS) $(LIGHTING_TEST_SRCS) -lm -o $@
+
+.PHONY: verify-voxel-structures
+verify: verify-voxel-structures
+verify-voxel-structures: build/voxel_ground_mesh_test.exe build/voxel_sign_test.exe \
+		romfs/voxel/regions.bin romfs/voxel/signposts.bin
+	./build/voxel_ground_mesh_test.exe
+	./build/voxel_sign_test.exe romfs/voxel/signposts.bin
+	"$(PYTHON)" -B tests/voxel_signpost_test.py
+
+GROUND_TEST_SRCS := tests/voxel_ground_mesh_test.c \
+	src/voxel/voxel_mesh_builder.c src/voxel/voxel_tree.c src/voxel/voxel_sign.c \
+	src/voxel/voxel_building.c src/voxel/voxel_relief.c src/voxel/voxel_grade.c src/3ds_video_decode.c
+build/voxel_ground_mesh_test.exe: $(GROUND_TEST_SRCS) $(LIGHTING_TEST_HEADERS) src/voxel/voxel_sign.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Werror -Iinclude -Isrc/voxel $(HOST_VOXEL_DEFS) \
+		-iquote ../include \
+		-DVOXEL_BUILDINGS_PATH=\"romfs/voxel/buildings.bin\" $(GROUND_TEST_SRCS) -lm -o $@
+
+build/voxel_sign_test.exe: tests/voxel_sign_test.c src/voxel/voxel_sign.c src/voxel/voxel_sign.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Werror -Iinclude -Isrc/voxel \
+		-DVOXEL_HOST_FILES -DSIGN_MASK_PATH='"romfs/voxel/signposts.bin"' \
+		tests/voxel_sign_test.c src/voxel/voxel_sign.c -lm -o $@
+
+# Compare terrain relief with the previous projection proof.
+.PHONY: check-voxel-relief
+check-voxel-relief:
+	"$(PYTHON)" scripts/voxel_relief_check.py --images build/relief_check \
+		--against build/relief_check.pkl --save build/relief_check.pkl
+
+.PHONY: verify-voxel-relief
+verify: verify-voxel-relief
+verify-voxel-relief: build/voxel_relief_test.exe romfs/voxel/relief.bin
+	./build/voxel_relief_test.exe $$("$(PYTHON)" -c "import json; l = json.load(open('$(ROOT)/data/layouts/layouts.json'))['layouts']; ids = [e['id'] for e in l]; print(ids.index('LAYOUT_ROUTE101') + 1, ids.index('LAYOUT_ROUTE116') + 1, ids.index('LAYOUT_RUSTURF_TUNNEL') + 1, ids.index('LAYOUT_ROUTE108') + 1)")
+
+build/voxel_relief_test.exe: tests/voxel_relief_test.c src/voxel/voxel_relief.c src/voxel/voxel_relief.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=c99 -O2 -Wall -Wextra -Werror -Iinclude -Isrc/voxel $(HOST_VOXEL_DEFS) \
+		-DVOXEL_RELIEF_PATH='"romfs/voxel/relief.bin"' \
+		tests/voxel_relief_test.c src/voxel/voxel_relief.c -lm -o $@
+endif
+
+.PHONY: verify-settings
+verify: verify-settings
+verify-settings: build/settings_shutdown_test.exe
+	./build/settings_shutdown_test.exe
+	./build/settings_shutdown_test.exe 1
+	./build/settings_shutdown_test.exe 2
+
+build/settings_shutdown_test.exe: tests/settings_shutdown_test.c tests/settings_host/3ds.h src/3ds_settings.c
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=gnu99 -O2 -Wall -Wextra -Werror -Itests/settings_host -Iinclude $< -pthread -o $@
+.PHONY: verify-voxel-runtime
+verify: verify-voxel-runtime
+verify-voxel-runtime:
+	"$(PYTHON)" tests/voxel_runtime_test.py --cc "$(HOSTCC)"
+
+.PHONY: verify-wide-windows
+verify: verify-wide-windows
+verify-wide-windows:
+	"$(PYTHON)" tests/wide_window_test.py --cc "$(HOSTCC)"
+
+.PHONY: verify-slot-pack
+verify: verify-slot-pack
+verify-slot-pack:
+	"$(PYTHON)" tests/slot_pack_test.py --cc "$(HOSTCC)"
+
+.PHONY: verify-voxel-draft
+verify: verify-voxel-draft
+verify-voxel-draft:
+	"$(PYTHON)" -B tests/voxel_draft_test.py --cc "$(HOSTCC)"
+
+.PHONY: verify-bottom-map
+verify: verify-bottom-map
+verify-bottom-map:
+	"$(PYTHON)" -B tests/bottom_map_test.py --cc "$(HOSTCC)"
+
+.PHONY: verify-voxel-regions
+verify: verify-voxel-regions
+verify-voxel-regions: romfs/voxel/regions.bin
+	"$(PYTHON)" -B tests/voxel_regions_test.py --cc "$(HOSTCC)"
+
+# The buildings' animated texels (Rustboro's fountain plays its jet), composed
+# by voxel_building.c from BG VRAM at each frame of the game's animation.
+.PHONY: verify-voxel-building-anim
+verify: verify-voxel-building-anim
+verify-voxel-building-anim: romfs/voxel/buildings.bin
+	"$(PYTHON)" -B tests/voxel_building_anim_test.py --cc "$(HOSTCC)"
+
+# A room's pieces judged by what the 45-degree proof cannot see
+# (scripts/voxel_defect_scan.py on gen_voxel_buildings' room facts): every
+# fault found in Littleroot's rooms, made on purpose on synthetic pieces, is
+# reported by its own kind, and the same piece made right by none; the
+# allowlist of faults accepted (assets/voxel/interior_lint_allow.toml) read
+# with a reason for each, and the verdict that fails the build on the rest,
+# and on an entry in it that finds no fault; and the parts that make them right (casings,
+# tables on legs, tops flat against a wall, pieces cut by their outlines,
+# frames seen through, domes) still exact at 45 degrees. And what of a
+# model's texture the export puts on its page: every texel its faces read,
+# clear ones too, so that none reads the next image packed beside it (the
+# laboratory's desk tops in a strip on its floor); a floor decal's quads
+# only over its marks.
+.PHONY: verify-voxel-interior-lint
+verify: verify-voxel-interior-lint
+verify-voxel-interior-lint:
+	"$(PYTHON)" -B tests/voxel_interior_lint_test.py
+	"$(PYTHON)" -B tests/voxel_interior_parts_test.py
+	"$(PYTHON)" -B tests/voxel_building_crop_test.py
+
+.PHONY: verify-pokedex-capture verify-voxel-dewford
+verify: verify-voxel-dewford
+# This fixture executes the original game's capture tasks. The expansion has
+# different native/HGSS capture tasks; the shared compositor is checked above.
+ifeq ($(PORT_EXPANSION_DEF),)
+verify: verify-pokedex-capture
+endif
+verify-pokedex-capture:
+	"$(PYTHON)" -B tests/pokedex_capture_test.py --tree "$(ROOT)" --cc "$(HOSTCC)" --sanitize
+
+ifneq ($(PORT_EXPANSION_DEF),)
+.PHONY: verify-expansion-sprites
+verify: verify-expansion-sprites verify-mega-progression verify-kanto-ferry verify-pokedex-lifetime verify-berry-sprite verify-line-break verify-compressed-sheet
+.PHONY: verify-compressed-sheet
+verify-compressed-sheet:
+	"$(PYTHON)" -B tests/compressed_sheet_test.py --tree "$(ROOT)" --cc "$(HOSTCC)"
+.PHONY: verify-line-break
+verify-line-break:
+	"$(PYTHON)" -B tests/line_break_test.py --tree "$(ROOT)" --cc "$(HOSTCC)"
+.PHONY: verify-berry-sprite
+verify-berry-sprite:
+	"$(PYTHON)" -B tests/berry_sprite_test.py --tree "$(ROOT)" --cc "$(HOSTCC)"
+.PHONY: verify-pokedex-lifetime
+verify-pokedex-lifetime:
+	"$(PYTHON)" -B tests/pokedex_lifetime_test.py --tree "$(ROOT)" --cc "$(HOSTCC)"
+.PHONY: verify-kanto-ferry
+verify-kanto-ferry: build/gamedata_image.elf
+	"$(PYTHON)" -B tests/kanto_ferry_test.py --tree "$(ROOT)" --image build/gamedata_image.elf
+.PHONY: verify-mega-progression
+verify-mega-progression:
+	"$(PYTHON)" -B tests/mega_progression_test.py --tree "$(ROOT)"
+verify-expansion-sprites: build/gamedata_image.elf
+	"$(PYTHON)" -B tests/evolution_animation_test.py --tree "$(ROOT)" --cc "$(HOSTCC)"
+	"$(PYTHON)" -B tests/expansion_sprite_test.py --tree "$(ROOT)" --cc "$(HOSTCC)"
+	"$(PYTHON)" -B scripts/verify_sprite_anims.py --tree "$(ROOT)" --image build/gamedata_image.elf
+endif
+
+verify-voxel-dewford:
+	"$(PYTHON)" -B tests/voxel_dewford_test.py --tree "$(ROOT)"
+
+# What the console builds of every map, checked by the engine's own code over
+# the shipped data (scripts/voxel_engine_view.py check, tests/voxel_scene_dump.c):
+# chunks that would refuse triangles, static models over their memory. A
+# warning for now - the report is build/voxel_check.report.
+all: build/voxel_check.report
+build/voxel_check.report: romfs/voxel/buildings.bin romfs/voxel/relief.bin romfs/voxel/regions.bin 		romfs/voxel/signposts.bin scripts/voxel_engine_view.py tests/voxel_scene_dump.c 		$(wildcard src/voxel/voxel_*.c) $(wildcard src/voxel/voxel_*.h)
+	@mkdir -p $(@D)
+	@"$(PYTHON)" scripts/voxel_engine_view.py check > $@ 2>&1 		&& echo "voxel check: ok" 		|| { echo "voxel check: WARNING, see $@"; grep -E "DROPS|OVER|failed" $@ || true; }

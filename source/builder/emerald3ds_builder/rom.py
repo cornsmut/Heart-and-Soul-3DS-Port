@@ -1,0 +1,159 @@
+"""Recognise the player's ROM.
+
+Clean English (BPEE), Spanish (BPES), French (BPEF) and Italian (BPEI) Pokémon
+Emerald dumps are recognised (16 MiB, by SHA-1). Building still requires a recipe and
+executable made for the same ROM. A trimmed dump (trailing 0xFF removed) is padded back before it is checked; a .zip holding a single .gba is
+opened directly. The ROM is only ever read into memory: it is never copied,
+written or sent anywhere.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import product
+from .errors import BuilderError
+
+SUPPORTED_SHA1 = "f3ae088181bf583e55daf962a92bb46f4f1d07b7"
+SPANISH_SHA1 = "fe1558a3dcb0360ab558969e09b690888b846dd9"
+FRENCH_SHA1 = "ca666651374d89ca439007bed54d839eb7bd14d0"
+ITALIAN_SHA1 = "1692db322400c3141c5de2db38469913ceb1f4d4"
+# Fingerprints: libretro-database/metadat/no-intro/Nintendo - Game Boy Advance.dat
+ROM_PROFILES = {"BPEE": SUPPORTED_SHA1, "BPES": SPANISH_SHA1, "BPEF": FRENCH_SHA1,
+                "BPEI": ITALIAN_SHA1}
+ROM_SIZE = 16 * 1024 * 1024
+# A stock Emerald build is 16 MiB; a pokeemerald-expansion build does not fit
+# and is padded to the GBA's largest cartridge, 32 MiB. A trimmed dump is
+# padded back to whichever of the two sizes makes its SHA-1 match.
+ROM_SIZES = (16 * 1024 * 1024, 32 * 1024 * 1024)
+KNOWN_CODES = {
+    "BPEE": "Pokemon Emerald (USA, Europe)",
+    "BPEJ": "Pokemon Emerald (Japan)",
+    "BPES": "Pokemon Emerald (Spain)",
+    "BPED": "Pokemon Emerald (Germany)",
+    "BPEF": "Pokemon Emerald (France)",
+    "BPEI": "Pokemon Emerald (Italy)",
+    "AXVE": "Pokemon Ruby",
+    "AXPE": "Pokemon Sapphire",
+    "BPRE": "Pokemon FireRed",
+    "BPGE": "Pokemon LeafGreen",
+}
+
+
+@dataclass
+class Rom:
+    data: bytes
+    sha1: str
+    title: str
+    code: str
+    source: Path
+
+
+def _unzip(data: bytes) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        names = [n for n in zf.namelist() if n.lower().endswith((".gba", ".agb", ".bin"))]
+        if len(names) != 1:
+            raise BuilderError("The ZIP file must contain exactly one .gba file.", code="rom_zip_contents")
+        return zf.read(names[0])
+
+
+def header(data: bytes) -> tuple[str, str]:
+    if len(data) < 0xC0:
+        return "", ""
+    title = data[0xA0:0xAC].split(b"\0")[0].decode("ascii", "replace")
+    code = data[0xAC:0xB0].decode("ascii", "replace")
+    return title, code
+
+
+def check_rom_bytes(data: bytes, source: Path, supported: tuple[str, ...] | None = None) -> Rom:
+    """Recognise ROM bytes already in memory (the web builder has no file)."""
+    if source.suffix.lower() == ".zip":
+        try:
+            data = _unzip(data)
+        except zipfile.BadZipFile as exc:
+            raise BuilderError("The ROM file could not be read.", str(exc), code="rom_unreadable") from exc
+    if isinstance(supported, str):
+        supported = (supported,)
+    if supported is None:
+        supported = tuple(ROM_PROFILES.values())
+    sizes = ROM_SIZES if any(sha not in ROM_PROFILES.values() for sha in supported) else (ROM_SIZE,)
+    if len(data) > max(sizes):
+        raise BuilderError("This file is larger than a GBA cartridge; it is not the supported ROM.",
+                           code="rom_too_large")
+    original = data
+    for size in sizes:
+        if len(original) > size:
+            continue
+        data = original + b"\xff" * (size - len(original))
+        sha1 = hashlib.sha1(data).hexdigest()
+        if sha1 in supported:
+            break
+    title, code = header(data)
+    if sha1 not in supported and not any(s in ROM_PROFILES.values() for s in supported):
+        # A Heart & Soul release: its recipes name the patched ROM.
+        if hashlib.sha1(original).hexdigest() == product.EMERALD_SHA1 or sha1 == product.EMERALD_SHA1:
+            raise BuilderError(
+                "This is the unpatched %s ROM." % product.EMERALD_NAME,
+                "Patch it with the official %s (%s) first, then choose the patched file "
+                "(pokemonHnS.gba)." % (product.HNS_PATCH, product.HNS_RELEASES), code="rom_unpatched")
+        if code in KNOWN_CODES and code != "BPEE":
+            raise BuilderError("This ROM is %s. %s %s is needed." % (KNOWN_CODES[code], product.GAME,
+                                                                     product.HNS_VERSION),
+                               code="rom_wrong_game")
+        if title == product.HNS_HEADER_TITLE:
+            raise BuilderError(
+                "This is a %s ROM, but not version %s." % (product.GAME, product.HNS_VERSION),
+                "This release is made for Heart & Soul %s: %s patched with %s (SHA-1 %s). "
+                "Other versions and modified ROMs are not supported."
+                % (product.HNS_VERSION, product.EMERALD_NAME, product.HNS_PATCH, " or ".join(supported)),
+                code="rom_other_version")
+        raise BuilderError(
+            "This file is not the supported %s ROM." % product.GAME,
+            "Expected Heart & Soul %s (%s patched with %s), SHA-1 %s."
+            % (product.HNS_VERSION, product.EMERALD_NAME, product.HNS_PATCH, " or ".join(supported)),
+            code="rom_unsupported")
+    if sha1 not in supported:
+        codes = [c for c, s in ROM_PROFILES.items() if s in supported] or ["BPEE"]
+        names = " or ".join(KNOWN_CODES[c] for c in codes)
+        what = KNOWN_CODES.get(code)
+        if what and code not in codes:
+            raise BuilderError("This ROM is %s. Only %s is supported." % (what, names),
+                               code="rom_wrong_game")
+        if code in codes:
+            raise BuilderError(
+                "This is a %s ROM, but not an unmodified one." % what,
+                "Patched, hacked or bad dumps are not supported. Use a clean dump of your cartridge "
+                "(SHA-1 %s)." % ROM_PROFILES[code], code="rom_modified")
+        raise BuilderError("This file is not the supported ROM.",
+                           "Expected %s, SHA-1 %s." % (names, " or ".join(ROM_PROFILES[c] for c in codes)),
+                           code="rom_unsupported")
+    return Rom(data=data, sha1=sha1, title=title, code=code, source=source)
+
+
+def load_reference_rom(path: Path) -> Rom:
+    """The maintainer's reference ROM for tools/gen_recipe.py: any GBA ROM,
+    padded like a trimmed dump, accepted as it is (the recipe then names its
+    SHA-1, and the builder accepts only that)."""
+    path = Path(path)
+    data = path.read_bytes()
+    for size in ROM_SIZES:
+        if len(data) <= size:
+            data = data + b"\xff" * (size - len(data))
+            break
+    title, code = header(data)
+    return Rom(data=data, sha1=hashlib.sha1(data).hexdigest(), title=title, code=code, source=path)
+
+
+def load_rom(path: Path, supported: tuple[str, ...] | None = None) -> Rom:
+    path = Path(path)
+    if not path.is_file():
+        raise BuilderError("The ROM file was not found:\n%s" % path.name, code="rom_not_found")
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise BuilderError("The ROM file could not be read.", str(exc), code="rom_unreadable") from exc
+    return check_rom_bytes(data, path, supported)

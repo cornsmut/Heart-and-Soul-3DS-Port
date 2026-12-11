@@ -26,9 +26,9 @@ You need:
 - Your own **Pokémon Heart & Soul 2.0.6** ROM. That is Pokémon Emerald (USA, Europe), SHA-1 `f3ae088181bf583e55daf962a92bb46f4f1d07b7`, patched with the official `pokemonHnS_v2.0.6.ups` from [Heart & Soul's releases](https://github.com/PokemonHnS-Development/pokehns-expansion/releases). The game only accepts that exact ROM.
 
 Then:
-1. Download `HnS3DS-v….zip` from this repository's [Releases](../../releases) and extract it.
-2. Copy `HnS3DS.cia` to the SD card. Put your ROM (the `.gba` file, any name) in `/3ds/hns3ds/` on the SD card. The game also looks in the card's root, `/roms/gba/`, `/roms/` and `/gba/`.
-3. Install `HnS3DS.cia` with FBI and start Heart & Soul 3DS from the HOME Menu.
+1. Download `HnS3ds.cia` from this repository's [Releases](../../releases).
+2. Copy `HnS3ds.cia` to the SD card. Put your ROM (the `.gba` file, any name) in `/3ds/hns3ds/` on the SD card. The game also looks in the card's root, `/roms/gba/`, `/roms/` and `/gba/`.
+3. Install `HnS3ds.cia` with FBI and start Heart & Soul 3DS from the HOME Menu.
 4. The first start makes the game's data from your ROM and saves it as `/3ds/hns3ds/hns3ds.pak`, with a progress bar. This happens once per release. Then the game starts.
 
 The ROM is only read, never changed or sent anywhere. You can remove it afterwards, but the next update will need it again.
@@ -37,7 +37,7 @@ The ROM is only read, never changed or sent anywhere. You can remove it afterwar
 
 ## Updating
 
-Install the new `HnS3DS.cia` over the old one, with your ROM still on the SD card. The first start makes the new data. Your save stays where it is.
+Install the new `HnS3ds.cia` over the old one, with your ROM still on the SD card. The first start makes the new data. Your save stays where it is.
 
 ## Reporting bugs
 
@@ -45,7 +45,7 @@ Bug reports are welcome as issues. Please attach `sdmc:/3ds/hns3ds/port.log`. To
 
 ## Source code
 
-This repository holds the documents and the releases only. The port's source is not published here, so that no game data is on GitHub. Every release is audited so that nothing from the ROM ends up in it.
+The port's source code is in [`source/`](source/): every file the port adds to, or changes in, Heart & Soul 2.0.6. It holds no game data and none of the port's art, so it does not build as it is; [`source/README.md`](source/README.md) says what is left out and why. Every release is audited so that nothing from the ROM ends up in it.
 
 ## Credits
 
