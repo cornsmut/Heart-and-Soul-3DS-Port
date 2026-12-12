@@ -27,7 +27,7 @@ You need:
 
 Then:
 1. Download `HnS3ds.cia` from this repository's [Releases](../../releases).
-2. Copy `HnS3ds.cia` to the SD card. Put your ROM (the `.gba` file, any name) in `/3ds/hns3ds/` on the SD card. The game also looks in the card's root, `/roms/gba/`, `/roms/` and `/gba/`.
+2. Copy `HnS3ds.cia` to the SD card. Put your [Pokémon Heart & Soul](https://github.com/PokemonHnS-Development/pokehns-expansion) 2.0.6 ROM (the `.gba` file, any name) in `/3ds/hns3ds/` on the SD card. The game also looks in the card's root, `/roms/gba/`, `/roms/` and `/gba/`.
 3. Install `HnS3ds.cia` with FBI and start Heart & Soul 3DS from the HOME Menu.
 4. The first start makes the game's data from your ROM and saves it as `/3ds/hns3ds/hns3ds.pak`, with a progress bar. This happens once per release. Then the game starts.
 
