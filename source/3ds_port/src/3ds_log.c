@@ -4,6 +4,7 @@
 #include <string.h>
 #include <sys/iosupport.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "3ds_bottom.h"
 #include "3ds_log.h"
 
@@ -166,6 +167,9 @@ static void ReopenLog(void)
     }
 }
 
+/* Counted by CtrLog_Heartbeat once a frame; 0 until the first frame. */
+static volatile u32 sBeat;
+
 static void Drain(void)
 {
     static char chunk[4096];
@@ -203,6 +207,12 @@ static void Drain(void)
         sFile = NULL;
         sReopen = true;
     }
+    /* hns812: until the first frame, each line goes through to the card
+     * itself (FS_WRITE_FLUSH). An emulator holds unflushed writes in memory
+     * and drops them when it is closed: Manic EMU's log stopped at the audio
+     * set-up with the start-up's stopping point unwritten. */
+    if (sFile != NULL && sBeat == 0)
+        fsync(fileno(sFile));
     DrainBinary();
     sDrainEnd = svcGetSystemTick();
     LightLock_Unlock(&sDrainLock);
@@ -422,6 +432,13 @@ void CtrLog_Write(CtrLogCategory category, const char *format, ...)
         if (tag == CTR_LOG_BOOT || tag == CTR_LOG_ERROR || RingUsed() > LOG_RING / 2)
             Drain();
     }
+    else if (sBeat == 0)
+    {
+        /* hns812: during start-up, written at once by the writing thread
+         * itself: the writer thread runs below the game's priority and a
+         * start-up that never ends would keep its lines in the ring. */
+        Drain();
+    }
     else if (tag == CTR_LOG_BOOT || tag == CTR_LOG_ERROR)
     {
         /* Prompt, but an error logged every frame must not keep the card busy. */
@@ -440,7 +457,6 @@ void CtrLog_Write(CtrLogCategory category, const char *format, ...)
 /* Freezes: the hang watchdog and the crash report                          */
 /* ------------------------------------------------------------------------ */
 
-static volatile u32 sBeat;
 static void (*volatile sReport)(unsigned sp);
 static Thread sWatch;
 static s32 sWriterPriority = 0x3F, sUrgentPriority = 0x18;
@@ -492,6 +508,9 @@ static void Watch(void *arg)
         uint64_t now = svcGetSystemTick();
         u32 beat = sBeat;
 
+        /* hns816: hns812's start-up note every 20 s is gone: Manic EMU's first
+         * start stopped twice at the same point, about when it would first
+         * have been written from this thread. */
         /* Not before the first frame: the start-up's loading is no freeze. */
         if (beat != last || sPaused || beat == 0)
         {

@@ -1473,6 +1473,16 @@ gText_SandstormIsVicious::
 	.string "The sandstorm is vicious.\n"
 	.string "It's impossible to keep going.$"
 
+@ 3DS port: Y is the 3DS's button for the registered items (SELECT works too).
+.ifdef PLATFORM_3DS
+gText_SelectWithoutRegisteredItem::
+	.string "An item in the BAG can be\n"
+	.string "registered to Y for easy use.$"
+
+gText_SelectWithoutRegisteredHoldItem::
+	.string "A KEY ITEM can be registered\n"
+	.string "to holding Y for easy use.$"
+.else
 gText_SelectWithoutRegisteredItem::
 	.string "An item in the BAG can be\n"
 	.string "registered to SELECT for easy use.$"
@@ -1480,6 +1490,7 @@ gText_SelectWithoutRegisteredItem::
 gText_SelectWithoutRegisteredHoldItem::
 	.string "A KEY ITEM can be registered\n"
 	.string "to holding SELECT for easy use.$"
+.endif
 
 gText_PokemonTrainerSchoolEmail::
 	.string "There's an e-mail from POKéMON TRAINER\n"

@@ -114,6 +114,14 @@ void RtcInit(void)
         return;
 
     sErrorStatus = 0;
+#ifdef PLATFORM_3DS
+    {
+        /* The probe's early returns leave the clock unread: say so. */
+        extern void CtrRtc_LogCheck(const char *where, const struct SiiRtcInfo *rtc, unsigned probe, unsigned error);
+        static const struct SiiRtcInfo sNone;
+        CtrRtc_LogCheck("init start", &sNone, 0, 0);
+    }
+#endif
 
     RtcDisableInterrupts();
     SiiRtcUnprotect();
@@ -123,6 +131,13 @@ void RtcInit(void)
     if ((sProbeResult & 0xF) != 1)
     {
         sErrorStatus = RTC_INIT_ERROR;
+#ifdef PLATFORM_3DS
+        {
+            extern void CtrRtc_LogCheck(const char *where, const struct SiiRtcInfo *rtc, unsigned probe, unsigned error);
+            static const struct SiiRtcInfo sNone;
+            CtrRtc_LogCheck("init probe failed", &sNone, sProbeResult, sErrorStatus);
+        }
+#endif
         return;
     }
 
@@ -133,6 +148,12 @@ void RtcInit(void)
 
     RtcGetRawInfo(&sRtc);
     sErrorStatus = RtcCheckInfo(&sRtc);
+#ifdef PLATFORM_3DS
+    {
+        extern void CtrRtc_LogCheck(const char *where, const struct SiiRtcInfo *rtc, unsigned probe, unsigned error);
+        CtrRtc_LogCheck("init", &sRtc, sProbeResult, sErrorStatus);
+    }
+#endif
 }
 
 u16 RtcGetErrorStatus(void)

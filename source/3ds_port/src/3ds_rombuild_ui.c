@@ -90,6 +90,9 @@ static void ScreenClose(bool ok)
     Present();
 }
 
+/* hns816: when the program started, for the read lines' times. */
+static u64 sBootMs;
+
 static void Status(const char *text)
 {
     printf("\x1b[8;2H\x1b[K%.46s", text);
@@ -99,11 +102,19 @@ static void Status(const char *text)
 static void Bar(int percent)
 {
     char bar[41];
-    int fill = percent * 40 / 100;
+    int fill = 0;
 
     if (percent == sLastPercent)
         return;
     sLastPercent = percent;
+    /* hns822: the bar's length counted up, not divided. Manic EMU (iPhone)
+     * worked percent * 40 / 100 out as about percent * 40 / 32 (50 at 40%,
+     * hns821's log), and filling a 41-byte bar that long crashed it 40% into
+     * the first start's ROM read. Clamped too, whatever a percent gives. */
+    while (fill < 40 && (fill + 1) * 100 <= percent * 40)
+        ++fill;
+    if (fill < 0) fill = 0;
+    if (fill > 40) fill = 40;
     memset(bar, '=', (size_t)fill);
     memset(bar + fill, '.', (size_t)(40 - fill));
     bar[40] = 0;
@@ -164,6 +175,11 @@ static size_t CheckRom(const char *path, size_t size, uint8_t *rom, uint8_t *chu
 
     if (file == NULL)
         return 0;
+    /* hns814: the first start crashed in Manic EMU somewhere between the
+     * memory line and "ROM ... read and checked": each step is logged (the
+     * start-up log goes straight to the card since hns812). */
+    CtrLog_Write(CTR_LOG_FS, "rombuild: reading %s (%lu bytes, %s)", path, (unsigned long)size,
+                 rom != NULL ? "into memory" : "hashing only");
     Status("Reading and checking your ROM");
     sLastPercent = -1;
     CtrSha1_Init(&ctx);
@@ -176,6 +192,9 @@ static size_t CheckRom(const char *path, size_t size, uint8_t *rom, uint8_t *chu
             break;
         CtrSha1_Update(&ctx, into, step);
         done += step;
+        if ((done & ((1u << 20) - 1)) == 0 || done == size)
+            CtrLog_Write(CTR_LOG_FS, "rombuild: read %lu KiB at %llu ms", (unsigned long)(done >> 10),
+                         (unsigned long long)(osGetTime() - sBootMs));
         Bar((int)(done * 100 / size));
         if (!aptMainLoop())
             break;
@@ -211,12 +230,16 @@ static size_t FindRom(uint8_t *rom, uint8_t *chunk, const uint8_t want[20], char
                       size_t *fileSize, int *seen)
 {
     *seen = FOUND_NOTHING;
+    if (sBootMs == 0)
+        sBootMs = osGetTime();
+    CtrLog_Write(CTR_LOG_FS, "rombuild: screen up; looking for the ROM");
     Status("Looking for your ROM on the SD card");
     for (size_t d = 0; d < sizeof(sRomDirs) / sizeof(sRomDirs[0]); ++d)
     {
         DIR *dir = opendir(sRomDirs[d]);
         struct dirent *entry;
 
+        CtrLog_Write(CTR_LOG_FS, "rombuild: looking in %s%s", sRomDirs[d], dir == NULL ? " (no folder)" : "");
         if (dir == NULL)
             continue;
         while ((entry = readdir(dir)) != NULL)
@@ -244,6 +267,7 @@ static size_t FindRom(uint8_t *rom, uint8_t *chunk, const uint8_t want[20], char
                 CtrLog_Write(CTR_LOG_FS, "rombuild: %s is unpatched Emerald", path);
                 continue;
             }
+            CtrLog_Write(CTR_LOG_FS, "rombuild: %s: %ld bytes, title \"%.12s\"", path, (long)st.st_size, title);
             if (strncmp(title, "POKEMON HNS", 11) != 0)
                 continue;
             padded = CheckRom(path, (size_t)st.st_size, rom, chunk, want);

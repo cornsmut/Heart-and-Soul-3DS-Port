@@ -11,14 +11,14 @@ Attached below:
 
 | File | What it is | SHA-256 |
 |---|---|---|
-| `HnS3ds.cia` | the game, to install with FBI | `8d88c3b1fe13ffbc82688cd4b23b0c10282c06f675d478cea7194ed5a5937c71` |
-| `HnS3ds.3dsx` | the same game for the Homebrew Launcher | `769b84c72b71af6589c2ec213cc8611cdd8fbe8f826efeded6777346c1b6bb94` |
+| `HnS3ds.cia` | the game, to install with FBI | `1a73d33d22919225363d315e7e5be07e64f04a3d75a2a284243dd89aba94fe04` |
+| `HnS3ds.3dsx` | the same game for the Homebrew Launcher | `926d20c5ef7f7cbf498d8637262bf2f317e60759926f96c66db6f772db6fd48e` |
 | `HnS3ds.smdh` | the `.3dsx`'s icon and title, for older Homebrew Launchers | `b7bb506a868956f81102862dbd9bd469399d8f3878482b18729ad87399f0b274` |
-| `HnS3ds-Builder.zip` | optional: `HnS3ds Builder.exe` for Windows, which makes a CIA with the game's data already inside from your ROM (see below) | `c57306c5e918ee5b77d887cadd5730f4c8ebd484d9a7295147d850cd20628e0c` |
+| `HnS3ds-Builder.zip` | optional: `HnS3ds Builder.exe` for Windows, which makes a CIA with the game's data already inside from your ROM (see below) | `9d0dbe1dc2de3a4f853d57ed4b522b98fa1e5ec588b8c54881c142931a961990` |
 
 The credits and licences are in this repository.
 
-**Windows builder (optional, not yet tried on Windows):** extract `HnS3ds-Builder.zip`, then drag your ROM onto `HnS3ds Builder.exe` (or double-click it and choose the ROM). It writes `HnS3ds.cia` next to the ROM with the game's data already inside, so the first start has nothing to make and the ROM doesn't need to be on the SD card. That CIA is about 56 MB and is made from your ROM, so keep it to yourself. Windows may warn about an unknown publisher the first time: choose "More info", then "Run anyway".
+**Windows builder (optional):** extract `HnS3ds-Builder.zip`, then drag your ROM onto `HnS3ds Builder.exe` (or double-click it and choose the ROM). It writes `HnS3ds.cia` next to the ROM with the game's data already inside, so the first start has nothing to make and the ROM doesn't need to be on the SD card. That CIA is about 56 MB and is made from your ROM, so keep it to yourself. Windows may warn about an unknown publisher the first time: choose "More info", then "Run anyway".
 
 ## How to install
 
@@ -43,8 +43,8 @@ The ROM is only read, never changed or sent anywhere. To update, install the new
 
 ## Tested on
 
-- **Old 3DS XL, hns808 (the same game as 0.8.0):** a clean first start (the data made from the ROM), and about 17 minutes of the field, menus and battles with the 3D slider down: the ENHANCEMENTS page without the weather options, and the bottom screen's two buffers outside battles. Earlier, on hns802: another clean first start (the data made from the ROM in under a minute), a new game, battles and the field with the slider down and up, sound and Pokémon cries, the SETTINGS page with the D-pad, and speech scenes.
-- **New 3DS XL, hns808 (the same game as 0.8.0):** about 15 minutes of the field, menus and battles, with DYNAMIC WEATHER offered and FORCE WEATHER gone.
+- **Old 3DS XL, hns808 (an earlier build of 0.8.0):** a clean first start (the data made from the ROM), and about 17 minutes of the field, menus and battles with the 3D slider down: the ENHANCEMENTS page without the weather options, and the bottom screen's two buffers outside battles. Earlier, on hns802: another clean first start (the data made from the ROM in under a minute), a new game, battles and the field with the slider down and up, sound and Pokémon cries, the SETTINGS page with the D-pad, and speech scenes.
+- **New 3DS XL, hns808 (an earlier build of 0.8.0):** about 15 minutes of the field, menus and battles, with DYNAMIC WEATHER offered and FORCE WEATHER gone.
 - **Old and New 3DS XL together (12-10):** local wireless trades, and a single and a double link battle.
 - A full playthrough has not been done yet.
 

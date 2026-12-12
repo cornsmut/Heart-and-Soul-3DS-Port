@@ -901,6 +901,14 @@ static void Task_MainMenuCheckBattery(u8 taskId)
         }
         else
         {
+#ifdef PLATFORM_3DS
+            {
+                extern void CtrRtc_LogCheck(const char *where, const struct SiiRtcInfo *rtc, unsigned probe, unsigned error);
+                struct SiiRtcInfo now = {0};
+                RtcGetRawInfo(&now);
+                CtrRtc_LogCheck("main menu: battery run dry", &now, 0, RtcGetErrorStatus());
+            }
+#endif
             CreateMainMenuErrorWindow(gText_BatteryRunDry);
             gTasks[taskId].func = Task_WaitForBatteryDryErrorWindow;
         }

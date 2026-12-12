@@ -43,7 +43,7 @@ HNS_VERSION := 2.0.6
 EMERALD3DS_BASE := 0.4.0
 # The release this build is, shown under the title screen (3ds_bottom_ui.c);
 # tools/build_release.py refuses a --version that differs.
-APP_VERSION := 0.8.0-hns811
+APP_VERSION := 0.8.0-hns826
 APP_BUILD := $(patsubst hns%,%,$(lastword $(subst -, ,$(APP_VERSION))))
 # The HOME Menu's publisher line: empty, so the HOME Menu shows the title and
 # its description alone (the user's choice, hns567). The versions are on the

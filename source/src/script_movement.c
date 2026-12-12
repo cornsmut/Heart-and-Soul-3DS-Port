@@ -1232,7 +1232,15 @@ static void Task_CtrWalkInWatch(u8 taskId)
         // A tile inside it: the shift eases over a few frames as the camera
         // steps, and on the frame of the reveal the screen may already be a
         // row further on (hns656).
-        if (!(vx >= -6 && vx <= 6 && vy >= -4 && vy <= 3) && CtrRunOff_In3dsView(dx, dy) && !CtrRunOff_ScreenDark())
+        // Off the 3DS's screen itself, not just its run-off margin, it is
+        // shown at once: it scrolls in as the player walks to it. Held to
+        // the GBA's view out there, it stayed hidden while in plain sight
+        // and popped up at 4 rows (Ilex Forest's next Farfetch'd, put down
+        // 9 rows up, hns825). The screen: 12 tiles either side, 7 above, 8
+        // below; a 32-pixel sprite reaches a tile past each side and the
+        // bottom.
+        if (!(vx >= -6 && vx <= 6 && vy >= -4 && vy <= 3) && CtrRunOff_In3dsView(dx, dy) && !CtrRunOff_ScreenDark()
+         && vx >= -13 && vx <= 13 && vy >= -7 && vy <= 9)
             return;
     }
     CtrLog_Write(CTR_LOG_GAME, "walkin: local %u shown at %+d,%+d (script %u dark %u)", obj->localId, (int)dx, (int)dy,

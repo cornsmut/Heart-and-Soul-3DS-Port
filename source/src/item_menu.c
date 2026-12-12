@@ -366,7 +366,12 @@ static const u8 sRegisterOptions[] = {
     ACTION_REGISTER_TAP, ACTION_REGISTER_HOLD,
 };
 
+#ifdef PLATFORM_3DS
+// Y is the 3DS's button for registered items (SELECT works too).
+static const u8 sText_RegisterHow[] = _("Register this\nitem by tapping or\nholding Y?");
+#else
 static const u8 sText_RegisterHow[] = _("Register this\nitem by tapping or\nholding SELECT?");
+#endif
 
 static const u8 sContextMenuItems_BallsPocket[] = {
     ACTION_USE,         ACTION_GIVE,
