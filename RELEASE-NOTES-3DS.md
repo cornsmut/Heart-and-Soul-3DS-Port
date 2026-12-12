@@ -22,11 +22,10 @@ The credits and licences are in this repository.
 
 ## How to install
 
-1. Get Heart & Soul 2.0.6: patch your own Pokémon Emerald (USA, Europe) ROM with the official `pokemonHnS_v2.0.6.ups` from [Heart & Soul's releases](https://github.com/PokemonHnS-Development/pokehns-expansion/releases).
-2. Download `HnS3ds.cia` and copy it to your SD card.
-3. Put your ROM (the `.gba` file, any name) in `/3ds/hns3ds/` on the SD card.
-4. Install `HnS3ds.cia` with FBI (custom firmware needed) and start the game from the HOME Menu.
-5. The first start makes the game's data from the ROM, with a progress bar, then starts the game. This happens once per release.
+1. Download `HnS3ds.cia` and copy it to your SD card.
+2. Put your Heart and Soul ROM (the `.gba` file, any name) on the root of the SD card.
+3. Install `HnS3ds.cia` with FBI (custom firmware needed) and start the game from the HOME Menu.
+4. The first start makes the game's data from the ROM, with a progress bar, then starts the game. This happens once per release.
 
 The ROM is only read, never changed or sent anywhere. To update, install the new CIA over the old one with the ROM still on the card. Your save is kept.
 
