@@ -144,3 +144,16 @@ Known, under the tour in Azahar:
   with `edge 1` on the watcher's line and `gone off the map's edge`, and
   `screen_rule.py` lists it under "Left by the map's edge", not faults
   (hns686).
+
+## Game Corner test stop (`corner=`, gamecorner branch)
+
+Puts the player in a Game Corner with the Coin Case and coins, free to play by hand:
+
+```
+tour=1
+end=1
+corner=1
+coins=3000
+```
+
+`corner=1` is Goldenrod's (slot machines, Voltorb Flip), `corner=2` Celadon's (slot machines, roulette); `coins=` is 3000 if left out (at most 9999). The tour takes New Bark Town's picture first, then walks the player in by the door. Like every tour run it plays a new game's data and never saves, so the player's own save and coins are untouched. With `debug.txt` on the card, `port.log` gets a `corner:` line at each game's start and end, for every Voltorb Flip card, every slot spin (bet, the three reel positions, matches, payout, coins) and every roulette bet and ball. Delete `tour.txt` to play normally again.

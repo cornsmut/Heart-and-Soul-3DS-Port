@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 
 #include "3ds_data.h"
+#include "3ds_inflate.h"
 #include "3ds_platform.h"
 #include "3ds_rombuild.h"
 
@@ -29,7 +30,7 @@ static const char *const sRomDirs[] = {
 };
 
 /* What the player is told when no ROM fits. */
-enum { FOUND_NOTHING, FOUND_EMERALD, FOUND_OTHER_HNS };
+enum { FOUND_NOTHING, FOUND_EMERALD, FOUND_OTHER_HNS, FOUND_ZIP_NO_ROOM, FOUND_ZIP_BAD };
 
 static PrintConsole sConsole;
 static const devoptab_t *sSavedOut, *sSavedErr;
@@ -225,6 +226,148 @@ static size_t CheckRom(const char *path, size_t size, uint8_t *rom, uint8_t *chu
     return 0;
 }
 
+static bool EndsWithZip(const char *name)
+{
+    size_t n = strlen(name);
+    return n > 4 && name[n - 4] == '.' && tolower((unsigned char)name[n - 3]) == 'z'
+        && tolower((unsigned char)name[n - 2]) == 'i' && tolower((unsigned char)name[n - 1]) == 'p';
+}
+
+static bool ZipProgress(void *context, size_t done, size_t total)
+{
+    (void)context;
+    CtrLog_Write(CTR_LOG_FS, "rombuild: unzipped %lu KiB at %llu ms", (unsigned long)(done >> 10),
+                 (unsigned long long)(osGetTime() - sBootMs));
+    Bar((int)((uint64_t)done * 100 / (total ? total : 1)));
+    return aptMainLoop();
+}
+
+/* hns875 (Cornsmut asked): the ROM may also be a .gba inside a .zip. It is
+ * unzipped straight into `rom` (so only when the whole ROM fits in memory),
+ * then checked like a loose .gba. Returns the padded size when it is the
+ * recipe's ROM; `seen` says what else it was. */
+static size_t CheckZip(const char *path, uint8_t *rom, uint8_t *chunk, const uint8_t want[20], int *seen,
+                       size_t *fileSize)
+{
+    FILE *file = fopen(path, "rb");
+    CtrZipEntry entry;
+    char error[256];
+    bool ok;
+    uint8_t sha[20];
+    CtrSha1 ctx;
+
+    if (file == NULL)
+        return 0;
+    if (!CtrZip_Find(file, ".gba", &entry, error, sizeof(error)))
+    {
+        CtrLog_Write(CTR_LOG_FS, "rombuild: %s: %s", path, error);
+        fclose(file);
+        if (strstr(error, "no .gba") == NULL && *seen == FOUND_NOTHING)
+            *seen = FOUND_ZIP_BAD;
+        return 0;
+    }
+    CtrLog_Write(CTR_LOG_FS, "rombuild: %s holds %s (%lu bytes, %s, %lu packed)", path, entry.name,
+                 (unsigned long)entry.size, entry.method == 8 ? "deflated" : "stored",
+                 (unsigned long)entry.compressedSize);
+    if (entry.size < 0xC0 || entry.size > ROM_MAX)
+    {
+        fclose(file);
+        return 0;
+    }
+    /* hns876: a ROM folder may hold many games' zips, so only the first
+     * 0xC0 bytes (the header with the game's title) are unzipped to see
+     * whose ROM it is; only Heart & Soul is unzipped in full. */
+    {
+        uint8_t head[0xC0];
+
+        if (fseek(file, (long)entry.dataOffset, SEEK_SET) != 0)
+            ok = false;
+        else if (entry.method == 0)
+            ok = fread(head, 1, sizeof(head), file) == sizeof(head);
+        else
+            ok = CtrInflate_Head(file, entry.compressedSize, chunk, CHUNK_BYTES, head, sizeof(head), error,
+                                 sizeof(error));
+        if (!ok)
+        {
+            CtrLog_Write(CTR_LOG_FS, "rombuild: %s: its header could not be unzipped", path);
+            fclose(file);
+            if (*seen == FOUND_NOTHING)
+                *seen = FOUND_ZIP_BAD;
+            return 0;
+        }
+        CtrLog_Write(CTR_LOG_FS, "rombuild: %s: title \"%.12s\"", path, (const char *)head + 0xA0);
+        if (strncmp((const char *)head + 0xA0, "POKEMON EMER", 12) == 0)
+        {
+            fclose(file);
+            if (*seen == FOUND_NOTHING || *seen == FOUND_ZIP_BAD || *seen == FOUND_ZIP_NO_ROOM)
+                *seen = FOUND_EMERALD;
+            return 0;
+        }
+        if (strncmp((const char *)head + 0xA0, "POKEMON HNS", 11) != 0)
+        {
+            fclose(file);
+            return 0;
+        }
+    }
+    if (rom == NULL)
+    {
+        CtrLog_Write(CTR_LOG_FS, "rombuild: no room to unzip %s in memory", path);
+        fclose(file);
+        *seen = FOUND_ZIP_NO_ROOM;
+        return 0;
+    }
+    Status("Unzipping and checking your ROM");
+    sLastPercent = -1;
+    if (fseek(file, (long)entry.dataOffset, SEEK_SET) != 0)
+        ok = false;
+    else if (entry.method == 0)
+        ok = fread(rom, 1, entry.size, file) == entry.size;
+    else
+    {
+        ok = CtrInflate_File(file, entry.compressedSize, chunk, CHUNK_BYTES, rom, entry.size, ZipProgress, NULL,
+                             error, sizeof(error));
+        if (!ok)
+            CtrLog_Write(CTR_LOG_FS, "rombuild: %s: unzipping failed: %s", path, error);
+    }
+    fclose(file);
+    if (!ok)
+    {
+        if (*seen == FOUND_NOTHING)
+            *seen = FOUND_ZIP_BAD;
+        return 0;
+    }
+    CtrLog_Write(CTR_LOG_FS, "rombuild: unzipped %s at %llu ms, title \"%.12s\"", entry.name,
+                 (unsigned long long)(osGetTime() - sBootMs), (const char *)rom + 0xA0);
+    if (strncmp((const char *)rom + 0xA0, "POKEMON EMER", 12) == 0)
+    {
+        if (*seen == FOUND_NOTHING || *seen == FOUND_ZIP_BAD || *seen == FOUND_ZIP_NO_ROOM)
+            *seen = FOUND_EMERALD;
+        return 0;
+    }
+    if (strncmp((const char *)rom + 0xA0, "POKEMON HNS", 11) != 0)
+        return 0;
+    CtrSha1_Init(&ctx);
+    CtrSha1_Update(&ctx, rom, entry.size);
+    for (size_t padded = 16u << 20; padded <= ROM_MAX; padded *= 2)
+    {
+        CtrSha1 tryCtx = ctx;
+
+        if (entry.size > padded)
+            continue;
+        memset(rom + entry.size, 0xFF, padded - entry.size);
+        CtrSha1_Update(&tryCtx, rom + entry.size, padded - entry.size);
+        CtrSha1_Final(&tryCtx, sha);
+        if (memcmp(sha, want, 20) == 0)
+        {
+            *fileSize = entry.size;
+            return padded;
+        }
+    }
+    *seen = FOUND_OTHER_HNS;
+    CtrLog_Write(CTR_LOG_FS, "rombuild: %s holds another Heart & Soul version", path);
+    return 0;
+}
+
 /* Looks through the usual folders for the ROM; fills `rom` and `found`. */
 static size_t FindRom(uint8_t *rom, uint8_t *chunk, const uint8_t want[20], char *found, size_t foundSize,
                       size_t *fileSize, int *seen)
@@ -249,6 +392,18 @@ static size_t FindRom(uint8_t *rom, uint8_t *chunk, const uint8_t want[20], char
             FILE *file;
             size_t padded;
 
+            if (EndsWithZip(entry->d_name))
+            {
+                snprintf(path, sizeof(path), "%s%s", sRomDirs[d], entry->d_name);
+                padded = CheckZip(path, rom, chunk, want, seen, fileSize);
+                if (padded)
+                {
+                    snprintf(found, foundSize, "%s", path);
+                    closedir(dir);
+                    return padded;
+                }
+                continue;
+            }
             if (!EndsWithGba(entry->d_name))
                 continue;
             snprintf(path, sizeof(path), "%s%s", sRomDirs[d], entry->d_name);
@@ -355,17 +510,24 @@ bool CtrRomBuild_Run(char *title, size_t titleSize, char *detail, size_t detailS
     {
         snprintf(title, titleSize, seen == FOUND_EMERALD ? "Your ROM is not patched yet."
                  : seen == FOUND_OTHER_HNS ? "Your ROM is another Heart & Soul version."
+                 : seen == FOUND_ZIP_NO_ROOM ? "Not enough memory to unzip your ROM."
+                 : seen == FOUND_ZIP_BAD ? "Your ROM's .zip could not be read."
                  : "Your Heart & Soul ROM was not found.");
         snprintf(detail, detailSize,
                  "%s"
                  "Put your Pokemon Heart & Soul 2.0.6\n"
-                 "ROM (a .gba file) on the SD card in:\n\n"
-                 "  /3ds/hns3ds/\n\n"
+                 "ROM (a .gba file, or a .zip with the\n"
+                 ".gba inside) on the SD card in:\n\n"
+                 "  /3ds/hns3ds/\n"
+                 "(on Azahar: its sdmc folder)\n\n"
                  "It's Pokemon Emerald (USA, Europe)\n"
                  "patched with the official\n"
                  "pokemonHnS_v2.0.6.ups.",
                  seen == FOUND_EMERALD ? "Patch it with the official Heart & Soul\n2.0.6 patch first.\n\n"
-                 : seen == FOUND_OTHER_HNS ? "This release needs version 2.0.6.\n\n" : "");
+                 : seen == FOUND_OTHER_HNS ? "This release needs version 2.0.6.\n\n"
+                 : seen == FOUND_ZIP_NO_ROOM ? "Unzip it on a computer and put the\n.gba file on the SD card instead.\n\n"
+                 : seen == FOUND_ZIP_BAD ? "Unzip it on a computer and put the\n.gba file on the SD card instead.\n\n"
+                 : "");
         goto done;
     }
     if (rom != NULL)

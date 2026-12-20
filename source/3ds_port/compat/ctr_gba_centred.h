@@ -52,6 +52,10 @@
 #define SetVBlankCallback CtrCentredPuzzle_SetVBlankCallback
 #elif defined(CTR_CENTRED_ZOOMED)
 #define SetVBlankCallback CtrCentredZoomed_SetVBlankCallback
+#elif defined(CTR_CENTRED_SLOTS)
+#define SetVBlankCallback CtrCentredSlots_SetVBlankCallback
+#elif defined(CTR_CENTRED_ROULETTE)
+#define SetVBlankCallback CtrCentredRoulette_SetVBlankCallback
 #elif defined(CTR_CENTRED_DEX_HGSS)
 #define SetVBlankCallback CtrCentredDexHgss_SetVBlankCallback
 #else

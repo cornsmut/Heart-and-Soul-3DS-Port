@@ -2296,7 +2296,22 @@ s8 CtrMenu_YesNoInput(void)
     s8 entry;
 
     if (!CtrMenu_TakeTap(&x, &y))
+    {
+        // hns907 (Cornsmut): screens that show YES and NO side by side on the
+        // bottom screen (the roulette's) answered only up and down, the GBA's
+        // stacked menu: left and right move the cursor too, YES left, NO right.
+        if (JOY_NEW(DPAD_LEFT) && Menu_GetCursorPos() != 0)
+        {
+            PlaySE(SE_SELECT);
+            Menu_MoveCursorNoWrapAround(-1);
+        }
+        else if (JOY_NEW(DPAD_RIGHT) && Menu_GetCursorPos() != 1)
+        {
+            PlaySE(SE_SELECT);
+            Menu_MoveCursorNoWrapAround(1);
+        }
         return Menu_ProcessInputNoWrapClearOnChoose();
+    }
     entry = CtrMenu_EntryAt(x, y);
     if (entry >= 0)
         CtrMenu_Choose(entry, TRUE);

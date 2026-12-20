@@ -46,6 +46,7 @@ static const char *const sNames[PORT_PROF_COUNT] = {
     "bw.world", "bw.post", "bw.scene",
     "bs.prep", "bs.slots", "bs.text", "bs.eyes", "bs.whole",
     "bs.compose", "bs.sprites", "bs.sky", "bs.put", "bs.ground", "bs.place", "bs.hud", "bs.finish", "tr.field", "tr.compose", "tr.draw", "tr.picture",
+    "d.top", "d.extra", "d.emu", "d.fill",
 };
 
 /* Only when there is a log to report to: every section is two tick reads,

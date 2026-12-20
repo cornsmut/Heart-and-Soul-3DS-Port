@@ -1831,12 +1831,14 @@ static bool8 GetAvailableObjectEventId(u16 localId, u8 mapNum, u8 mapGroup, u8 *
 #if defined(PORT_BRIDGE) && defined(CTR_WIDE)
 // Objects of a connected map spawned early by the widened view (below).
 static bool8 sNeighbourPreview[OBJECT_EVENTS_COUNT];
+static void CtrObjects_ForgetWideOnly(u32 slot);   /* hns882, further down */
 #endif
 
 void RemoveObjectEvent(struct ObjectEvent *objectEvent)
 {
 #if defined(PORT_BRIDGE) && defined(CTR_WIDE)
     sNeighbourPreview[objectEvent - gObjectEvents] = FALSE;
+    CtrObjects_ForgetWideOnly(objectEvent - gObjectEvents);
 #endif
 #ifdef PLATFORM_3DS
     CtrWalkIn_ForgetSlot(objectEvent - gObjectEvents);
@@ -3644,6 +3646,63 @@ void CtrObjects_ScriptClearedFlag(u16 flagId)
         sCtrScriptClearedFlags[sCtrScriptClearedCount++] = flagId;
 }
 
+/* hns882: objects spawned outside the GBA's window round the player (9 west,
+ * 10 east, 7 north, 9 south) and not inside it since. */
+static bool8 sCtrWideOnly[OBJECT_EVENTS_COUNT];
+
+static void CtrObjects_ForgetWideOnly(u32 slot)
+{
+    if (slot < OBJECT_EVENTS_COUNT)
+        sCtrWideOnly[slot] = FALSE;
+}
+
+static bool32 CtrInGbaWindow(s16 x, s16 y)
+{
+    s32 dx = x - (gSaveBlock1Ptr->pos.x + MAP_OFFSET), dy = y - (gSaveBlock1Ptr->pos.y + MAP_OFFSET);
+
+    return dx >= -9 && dx <= 10 && dy >= -7 && dy <= 9;
+}
+
+/*
+ * The other way round (hns882): a script sets a hide flag of someone who is
+ * on screen only because the 3DS's window is bigger. In Elm's lab, after
+ * Silver steals a starter, the lab's ON_FRAME script hides that starter's
+ * ball as you walk in at the door (row 12); the balls sit on row 4, 8 rows
+ * up, past the GBA's 7, so the GBA never spawns it and with its flag set
+ * never will. The 3DS had spawned it on entry, and setting the flag does
+ * not remove a spawned object, so the stolen ball stayed on the table. Now
+ * such a person or object outside the GBA's window is removed when a
+ * script sets its flag, as the GBA would never have had it.
+ */
+void CtrObjects_ScriptSetFlag(u16 flagId)
+{
+    u32 i;
+
+    if (flagId == 0)
+        return;
+    for (i = 0; i < OBJECT_EVENTS_COUNT; i++)
+    {
+        struct ObjectEvent *objectEvent = &gObjectEvents[i];
+        s32 dx, dy;
+
+        // Only those the GBA would not have yet: spawned outside its window
+        // and never inside it since (a GBA keeps someone it spawned until
+        // well off screen, and a script may still move them after this).
+        if (!sCtrWideOnly[i] || !objectEvent->active || objectEvent->isPlayer
+         || objectEvent->localId == OBJ_EVENT_ID_FOLLOWER || objectEvent->localId == OBJ_EVENT_ID_NPC_FOLLOWER
+         || objectEvent->mapNum != gSaveBlock1Ptr->location.mapNum
+         || objectEvent->mapGroup != gSaveBlock1Ptr->location.mapGroup
+         || GetObjectEventFlagIdByObjectEventId(i) != flagId
+         || CtrInGbaWindow(objectEvent->currentCoords.x, objectEvent->currentCoords.y))
+            continue;
+        dx = objectEvent->currentCoords.x - (gSaveBlock1Ptr->pos.x + MAP_OFFSET);
+        dy = objectEvent->currentCoords.y - (gSaveBlock1Ptr->pos.y + MAP_OFFSET);
+        PORT_LOG("OW flag %u set by a script: local %u at %ld,%ld from the player removed (outside the GBA's window)\n",
+                 flagId, objectEvent->localId, (long)dx, (long)dy);
+        RemoveObjectEvent(objectEvent);
+    }
+}
+
 static bool32 CtrSpawnHeldForScript(const struct ObjectEventTemplate *template, s16 npcX, s16 npcY)
 {
     const struct ObjectEvent *player = &gObjectEvents[gPlayerAvatar.objectEventId];
@@ -3670,6 +3729,10 @@ void TrySpawnObjectEvents(s16 cameraX, s16 cameraY)
     RemoveSeamTwins(TRUE);
     if (!ScriptContext_IsEnabled())
         sCtrScriptClearedCount = 0;
+    for (i = 0; i < OBJECT_EVENTS_COUNT; i++)
+        if (sCtrWideOnly[i] && gObjectEvents[i].active
+         && CtrInGbaWindow(gObjectEvents[i].currentCoords.x, gObjectEvents[i].currentCoords.y))
+            sCtrWideOnly[i] = FALSE;
 #endif
     if (gMapHeader.events != NULL)
     {
@@ -3741,7 +3804,10 @@ void TrySpawnObjectEvents(s16 cameraX, s16 cameraY)
                                                            gSaveBlock1Ptr->location.mapGroup, &objectEventId)
                      && !CtrMakeRoomForObject(CtrStepsFromPlayer(npcX, npcY)))
                         continue;
-                    TrySpawnObjectEventTemplate(template, gSaveBlock1Ptr->location.mapNum, gSaveBlock1Ptr->location.mapGroup, cameraX, cameraY);
+                    objectEventId = TrySpawnObjectEventTemplate(template, gSaveBlock1Ptr->location.mapNum,
+                                                                gSaveBlock1Ptr->location.mapGroup, cameraX, cameraY);
+                    if (objectEventId < OBJECT_EVENTS_COUNT)
+                        sCtrWideOnly[objectEventId] = !CtrInGbaWindow(npcX, npcY);
                 }
 #else
                     TrySpawnObjectEventTemplate(template, gSaveBlock1Ptr->location.mapNum, gSaveBlock1Ptr->location.mapGroup, cameraX, cameraY);

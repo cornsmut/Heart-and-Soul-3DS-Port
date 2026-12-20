@@ -79,8 +79,80 @@ void CtrBottom_SingleBuffer(void)
     sValidFrom[0] = W;
 }
 
+/*
+ * hns881 (Fable's option 1, Cornsmut's choice): in an emulator the bottom
+ * screen is never written by the CPU. Azahar above 1x shows a framebuffer
+ * the GPU wrote as an upscaled surface (sharp), and drops that surface at
+ * any CPU store into it (rasterizer_cache.h InvalidateRegion), showing the
+ * memory stretched from 320x240 instead (soft): MAP, the trainer card,
+ * SAVE and OPTION were soft beside POKeMON and BAG. So in an emulator every
+ * write below goes into sShadow, laid out as the framebuffer, and the video
+ * code draws sShadow into its bottom render target each frame and copies
+ * that to the framebuffer (CtrVideo: the bottom screen's GPU route). One
+ * bottom buffer in this mode. Decided once, at the first write, by Citra's
+ * IS_CITRA (svcGetSystemInfo 0x20000, 0); Azahar for Android answers 2, a
+ * 3DS an error: on a 3DS nothing here runs and the CPU path is as before.
+ */
+static bool sEmuAsked, sEmu;
+static u16 *sShadow;
+static u32 sShadowVersion;
+/* hns897: what was written since the GPU route last took it (columns
+ * [x0, x1), rows of a column [r0, r1)), so it refills only that. */
+static Stale sShadowDirty = {0, W, 0, H};
+
+void CtrBottom_EmuCheck(void)
+{
+    s64 out = 0;
+    Result rc;
+
+    if (sEmuAsked) return;
+    sEmuAsked = true;
+    rc = svcGetSystemInfo(&out, 0x20000, 0);   /* Citra's CITRA_INFORMATION, IS_CITRA */
+    sEmu = R_SUCCEEDED(rc) && out != 0;
+    if (sEmu)
+    {
+        sShadow = linearAlloc((size_t)CTR_BOTTOM_WIDTH * CTR_BOTTOM_HEIGHT * sizeof(u16));
+        if (sShadow)
+            memset(sShadow, 0, (size_t)CTR_BOTTOM_WIDTH * CTR_BOTTOM_HEIGHT * sizeof(u16));
+    }
+    CtrLog_Write(CTR_LOG_VIDEO, "emulator check: %s (rc %08lx, value %lld)%s", sEmu ? "yes" : "no", (unsigned long)rc,
+                 (long long)out,
+                 !sEmu ? ": bottom screen written by the CPU"
+                 : sShadow ? ": bottom screen drawn by the GPU (one buffer)" : ": no memory for the copy, CPU as on a 3DS");
+    if (sEmu && !sShadow)
+        sEmu = false;
+    if (sEmu)
+    {
+        CtrBottom_SingleBuffer();
+        gfxSetDoubleBuffering(GFX_BOTTOM, false);
+    }
+}
+
+bool CtrBottom_EmuGpu(void)
+{
+    if (!sEmuAsked) CtrBottom_EmuCheck();
+    return sEmu;
+}
+
+const uint16_t *CtrBottom_Shadow(uint32_t *version)
+{
+    *version = sShadowVersion;
+    return sShadow;
+}
+
+bool CtrBottom_ShadowDirty(int *x0, int *x1, int *r0, int *r1)
+{
+    Stale d = sShadowDirty;
+
+    sShadowDirty = (Stale){0, 0, 0, 0};
+    *x0 = d.x0; *x1 = d.x1; *r0 = d.r0; *r1 = d.r1;
+    return d.x0 < d.x1 && d.r0 < d.r1;
+}
+
 static u16 *Framebuffer(void)
 {
+    if (!sEmuAsked) CtrBottom_EmuCheck();
+    if (sEmu) return sShadow;
     if (gfxGetScreenFormat(GFX_BOTTOM) != GSP_RGB565_OES)
         return NULL;
     if (!sDoubleAsked && !sSingleForced)
@@ -334,6 +406,8 @@ static u16 *BeginWrite(const uint16_t *canvas, bool all)
 
 static void Wrote(int x0, int x1, int r0, int r1)
 {
+    ++sShadowVersion;
+    StaleAdd(&sShadowDirty, x0, x1, r0, r1);
     if (!sDirty) sCommitTick = svcGetSystemTick();
     sDirty = true;
     if (sDouble) StaleAdd(&sStale[sBack ^ 1], x0, x1, r0, r1);
@@ -448,6 +522,63 @@ void CtrBottom_BlitDim(const uint16_t *canvas, int level)
 
             fb[i] = level == 3 ? half + quarter : level == 2 ? half : quarter;
         }
+    }
+    GSPGPU_FlushDataCache(fb, (u32)(pixels * sizeof(u16)));
+}
+
+/*
+ * hns934: the whole canvas at k/16 of its brightness (0 black, 16 as it is),
+ * in the light of the hour as BlitDim: the field coming in after the
+ * roulette, at the level the top screen fades in at.
+ */
+void CtrBottom_BlitFade(const uint16_t *canvas, int k)
+{
+    u16 *fb;
+    size_t pixels = (size_t)CTR_BOTTOM_WIDTH * CTR_BOTTOM_HEIGHT;
+
+    if (k >= 16)
+    {
+        CtrBottom_BlitDim(canvas, 4);
+        return;
+    }
+    if (k <= 0)
+    {
+        CtrBottom_BlitDim(canvas, 0);
+        return;
+    }
+    fb = BeginWrite(canvas, true);
+    if (!fb) return;
+    sValidFrom[sBack] = W;
+    Wrote(0, W, 0, H);
+    /* hns940: through two byte tables (the pixel's high and low byte, each
+     * channel part scaled; green's two parts summed, at most 1 below the
+     * exact level). Per channel it took 11 ms a frame in Azahar's Old 3DS:
+     * 57 fps through the fades. */
+    {
+        u16 hi[256], lo[256];
+
+        for (unsigned b = 0; b < 256; ++b)
+        {
+            unsigned r = b >> 3, gHi = (b & 7) << 3, gLo = b >> 5, bl = b & 31;
+
+            hi[b] = (u16)(((r * k >> 4) << 11) | ((gHi * k >> 4) << 5));
+            lo[b] = (u16)(((gLo * k >> 4) << 5) | (bl * k >> 4));
+        }
+        if (sTintOn)
+            for (size_t i = 0; i < pixels; ++i)
+            {
+                unsigned v = canvas[i];
+
+                v = sTintRG[v >> 5] | sTintB[v & 31];
+                fb[i] = (u16)(hi[v >> 8] + lo[v & 255]);
+            }
+        else
+            for (size_t i = 0; i < pixels; ++i)
+            {
+                unsigned v = canvas[i];
+
+                fb[i] = (u16)(hi[v >> 8] + lo[v & 255]);
+            }
     }
     GSPGPU_FlushDataCache(fb, (u32)(pixels * sizeof(u16)));
 }

@@ -102,6 +102,8 @@ FULL_DATA_OBJS += $(patsubst $(ROOT)/%.s,build/root/%.o,$(ROOT_ASM_SRCS))
 BACKEND_SRCS := src/3ds_assets.c src/3ds_map_loader.c src/3ds_compat.c
 BACKEND_SRCS += src/3ds_game_full.c src/3ds_game_bridge.c src/3ds_script_loader.c
 BACKEND_SRCS += src/3ds_bottom_ui.c
+# Game Corner HD: Voltorb Flip drawn at the 3DS's size (include/3ds_gamecorner.h).
+BACKEND_SRCS += src/3ds_gamecorner.c
 # The battle's info boxes at the screen's resolution (3ds_battle_hud.h).
 BACKEND_SRCS += src/3ds_battle_hud.c
 # A Heart & Soul GBA save read as it is (3ds_save_import.c, hns698).
@@ -265,8 +267,14 @@ CTR_GBA_CENTRED_SRCS += $(patsubst $(ROOT)/src/%.c,%,$(wildcard $(ROOT)/src/volt
 # (the reels' sprites placed and wrapped by the wide DISPLAY_WIDTH).
 CTR_GBA_CENTRED_SRCS += slot_machine roulette
 # ...magnified to the top screen's height, as the battle is.
-$(patsubst %,build/root/src/%.o,battle_factory_screen battle_dome frontier_pass voltorb_flip slot_machine roulette): \
+$(patsubst %,build/root/src/%.o,battle_factory_screen battle_dome frontier_pass voltorb_flip): \
 	FULLCFLAGS += -DCTR_CENTRED_ZOOMED
+# hns853: the slot machine at the GBA's own size, 1:1, inside Cornsmut's
+# cabinet (3ds_video.c, CTR_CENTRED_SLOTS).
+build/root/src/slot_machine.o: FULLCFLAGS += -DCTR_CENTRED_SLOTS
+# hns873: the roulette tables the same, inside Cornsmut's frame
+# (3ds_video.c, CTR_CENTRED_ROULETTE); magnified before.
+build/root/src/roulette.o: FULLCFLAGS += -DCTR_CENTRED_ROULETTE
 # A contest and its results the same: at the GBA's size they were a small
 # picture in the middle of the top screen.
 $(patsubst %,build/root/src/%.o,contest contest_util): FULLCFLAGS += -DCTR_CENTRED_ZOOMED

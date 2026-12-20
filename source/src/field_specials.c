@@ -202,11 +202,35 @@ void Special_ViewWallClock(void)
     LockPlayerFieldControls();
 }
 
+#ifdef PLATFORM_3DS
+// hns938 (Cornsmut): the field fades to black before Voltorb Flip, as it does
+// before the slots and the roulette (it was cut to black at once), the
+// bottom screen with it (CtrVoltorbFlip_EnterFade).
+void CtrVoltorbFlip_BeginEnter(void);
+
+static void Task_CtrFadeToVoltorbFlip(u8 taskId)
+{
+    if (!gPaletteFade.active)
+    {
+        gMain.savedCallback = CB2_ReturnToField;
+        SetMainCallback2(CB2_ShowVoltorbFlip);
+        DestroyTask(taskId);
+    }
+}
+#endif
+
 void Special_ViewVoltorbFlip(void)
 {
+#ifdef PLATFORM_3DS
+    LockPlayerFieldControls();
+    CtrVoltorbFlip_BeginEnter();
+    BeginNormalPaletteFade(PALETTES_ALL, 0, 0, 16, RGB_BLACK);
+    CreateTask(Task_CtrFadeToVoltorbFlip, 0);
+#else
     gMain.savedCallback = CB2_ReturnToField;
     SetMainCallback2(CB2_ShowVoltorbFlip);
     LockPlayerFieldControls();
+#endif
 }
 
 void ResetCyclingRoadChallengeData(void)

@@ -553,6 +553,12 @@ struct CtrNeighbourRemap
 #include "tilesets.h"
 #include "decompress.h"
 #include "3ds_video.h"
+#include "3ds_platform.h"
+#include "port_log.h"
+/* hns898: map-border timing (overworld.c). */
+extern float gCtrCrossNeighbourMs;
+extern unsigned gCtrCrossNeighbourBanks;
+void CtrMarkCrossingEnd(const char *what, int group, int num, float extraMs, const char *extraName);
 #include "data/ctr_neighbour_remap.h"
 
 static const struct CtrNeighbourRemap *FindNeighbourRemap(const struct MapLayout *layout)
@@ -737,6 +743,8 @@ static u32 CtrNeighbourBankFor(const struct MapLayout *layout)
     }
     if (bank == NULL)
         return 0;
+    uint64_t buildStart = CtrPlatform_Ticks();
+
     tiles = CtrTilesInPrimary(layout->layoutVersion);
     memset(sCtrNeighbourTiles, 0, sizeof(sCtrNeighbourTiles));
     bank->loaded = FALSE;
@@ -752,6 +760,14 @@ static u32 CtrNeighbourBankFor(const struct MapLayout *layout)
     bank->loaded = TRUE;
     bank->used = sCtrNeighbourClock;
     CtrVideo_LoadNeighbourBank(bank - sCtrNeighbourBanks, sCtrNeighbourTiles, sizeof(sCtrNeighbourTiles), sColours);
+    {
+        float ms = CtrPlatform_TickMs(CtrPlatform_Ticks() - buildStart);
+
+        gCtrCrossNeighbourMs += ms;
+        if (ms >= 3.0f)
+            PORT_LOG("map timing: neighbour bank %u built in %.2f ms\n", (unsigned)(bank - sCtrNeighbourBanks), ms);
+    }
+    ++gCtrCrossNeighbourBanks;
     return bank - sCtrNeighbourBanks + 1;
 }
 
@@ -2139,7 +2155,17 @@ bool8 CameraMove(int x, int y)
         gCamera.y = old_y - gSaveBlock1Ptr->pos.y;
         gSaveBlock1Ptr->pos.x += x;
         gSaveBlock1Ptr->pos.y += y;
+#ifdef PLATFORM_3DS
+        {
+            uint64_t t = CtrPlatform_Ticks();
+
+            MoveMapViewToBackup(direction);
+            CtrMarkCrossingEnd("border into", connection->mapGroup, connection->mapNum,
+                               CtrPlatform_TickMs(CtrPlatform_Ticks() - t), "view");
+        }
+#else
         MoveMapViewToBackup(direction);
+#endif
     }
 
     return gCamera.active;

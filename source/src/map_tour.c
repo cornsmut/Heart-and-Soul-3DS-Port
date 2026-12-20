@@ -26,6 +26,7 @@
 #include "safari_zone.h"
 #include "berry_blender.h"
 #include "item.h"
+#include "coins.h"
 #include "fieldmap.h"
 #include "metatile_behavior.h"
 #include "constants/metatile_behaviors.h"
@@ -94,6 +95,8 @@ enum
     // songs=: tracks played and recorded one by one.
     TOUR_SONGS,
     TOUR_WEATHER_LIVE,
+    // corner=: on the way into a Game Corner, then the player plays by hand.
+    TOUR_CORNER,
 };
 
 static EWRAM_DATA u8 sTourState = TOUR_OFF;
@@ -132,6 +135,8 @@ void CtrVideo_WriteSheet(const char *path);
 u8 CtrTour_SwapStatus(void);
 u8 CtrTour_PyramidBag(void);
 u8 CtrTour_Hand(void);
+u8 CtrTour_Corner(void);
+u16 CtrTour_CornerCoins(void);
 void CtrRunOff_LogLeftovers(void);
 bool8 CtrTour_At(u16 *x, u16 *y);
 u8 CtrTour_Songs(void);
@@ -383,6 +388,29 @@ static void TourAfterShot(u16 index, u16 frame)
 bool8 MapTour_Active(void)
 {
     return FALSE;
+}
+#endif
+
+#ifdef PLATFORM_3DS
+// corner=1/2: straight into Goldenrod's or Celadon's Game Corner, by its
+// door, whatever the map list or an earlier run's index says.
+static bool8 TourCornerWarp(void)
+{
+    u16 map = CtrTour_Corner() == 2 ? MAP_CELADON_CITY_GAME_CORNER_HNS : MAP_GOLDENROD_CITY_GAME_CORNER_HNS;
+    const struct MapHeader *header = Overworld_GetMapHeaderByGroupAndId(MAP_GROUP(map), MAP_NUM(map));
+
+    if (header == NULL || header->events == NULL || header->events->warpCount == 0)
+    {
+        CtrTour_Note("TOUR NOMAP", CtrTour_Corner(), MAP_GROUP(map), MAP_NUM(map));
+        return FALSE;
+    }
+    CtrTour_Note("TOUR CORNERWARP", CtrTour_Corner(), MAP_GROUP(map), MAP_NUM(map));
+    SetWarpDestination(MAP_GROUP(map), MAP_NUM(map), WARP_ID_NONE,
+                       header->events->warps[0].x, header->events->warps[0].y - 1);
+    WarpIntoMap();
+    SetMainCallback2(CB2_LoadMap);
+    sTourState = TOUR_CORNER;
+    return TRUE;
 }
 #endif
 
@@ -1452,6 +1480,28 @@ void MapTour_Frame(void)
         TourSongs();
         return;
     }
+    // corner=: once the Game Corner has loaded and the screen settled, the
+    // player is set free there with the Coin Case and the coins asked for.
+    if (sTourState == TOUR_CORNER)
+    {
+        static u16 sStill;
+
+        if (gMain.callback2 == CB2_Overworld && !gPaletteFade.active)
+            sStill++;
+        else
+            sStill = 0;
+        if (sStill < 60)
+            return;
+        if (!CheckBagHasItem(ITEM_COIN_CASE, 1))
+            AddBagItem(ITEM_COIN_CASE, 1);
+        SetCoins(CtrTour_CornerCoins());
+        FlagSet(FLAG_SYS_POKEMON_GET);
+        UnfreezeObjectEvents();
+        UnlockPlayerFieldControls();
+        CtrTour_Note("TOUR CORNER", CtrTour_Corner(), CtrTour_CornerCoins() >> 8, CtrTour_CornerCoins() & 0xFF);
+        sTourState = TOUR_WAITING;
+        return;
+    }
     // weather=2: the first map's weather through a day, as a player standing
     // there would see it change (src/dynamic_weather.c, MinuteUpdate). Each
     // cycle is a little over the overworld's game minute; the clock moves on
@@ -1630,6 +1680,8 @@ void MapTour_Frame(void)
         {
             sTourState = TOUR_VISITING;
 #ifdef PLATFORM_3DS
+            if (CtrTour_Corner() && TourCornerWarp())
+                return;
             if (CtrTour_Scenes())
             {
                 SceneWarp();

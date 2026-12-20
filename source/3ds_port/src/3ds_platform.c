@@ -128,6 +128,7 @@ bool CtrPlatform_Init(void)
     CtrSettings_Load();
     CtrScenario_Init();
     CtrProf_LogIdentity();
+    CtrLog_CpuMathCheck();
     if (!CtrData_Init())
         CtrPlatform_ShowDataError(CtrData_ErrorTitle(), CtrData_ErrorDetail());
     else

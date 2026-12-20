@@ -764,6 +764,13 @@ bool8 ScrCmd_setflag(struct ScriptContext *ctx)
     Script_RequestEffects(SCREFF_V1 | SCREFF_SAVE);
 
     FlagSet(flagId);
+#if defined(PORT_BRIDGE) && defined(CTR_WIDE)
+    {
+        void CtrObjects_ScriptSetFlag(u16 flagId);
+
+        CtrObjects_ScriptSetFlag(flagId);
+    }
+#endif
     return FALSE;
 }
 

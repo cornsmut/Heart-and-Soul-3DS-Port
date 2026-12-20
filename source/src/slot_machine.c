@@ -28,6 +28,12 @@
 #include "constants/slot_machine.h"
 #include "constants/songs.h"
 
+#ifdef PLATFORM_3DS
+// Game Corner work: corner: lines in port.log (the gamecorner branch).
+#include "3ds_log.h"
+#include "3ds_gamecorner.h"
+#endif
+
 #define SLOTMACHINE_GFX_TILES 233
 #define MAX_BET 3
 
@@ -680,6 +686,40 @@ static EWRAM_DATA struct SpriteFrameImage *sImageTable_DigitalDisplay_DPad = NUL
 static EWRAM_DATA struct SpriteSheet *sReelBackgroundSpriteSheet = NULL;
 static EWRAM_DATA struct SpriteSheet *sSlotMachineSpritesheetsPtr = NULL;
 static EWRAM_DATA struct SlotMachine *sSlotMachine = NULL;
+#ifdef PLATFORM_3DS
+// Game Corner HD: the bottom screen's control panel. A tap is the button the
+// game expects, read where the game reads that button, on the frame it came.
+static u8 sCtrSlotTap = 0xFF;
+static u32 sCtrSlotTapFrame;
+// hns860: the frame the payout panel last waited for its closing press.
+static u32 sCtrInfoWaitFrame;
+// hns937 (Cornsmut): the way out, as the roulette's (roulette.c hns934):
+// 1 the game's fade to black (the bottom screen keeps what it showed, YES
+// lit), 2 black until the field's first frame, 3 the field fading in.
+static u8 sCtrSlotExit, sCtrSlotExitFade;
+static u16 sCtrSlotExitFrames;
+static CtrSlotsView sCtrSlotExitView;
+static bool8 sCtrSlotExitViewKept;
+// hns938 (Cornsmut): the way in, from the field's fade to black until the
+// slot machine's own picture is up.
+static bool8 sCtrSlotEnter;
+static void CtrSlotsKeepExitView(bool8 quit);
+
+static bool8 CtrSlotTapped(u8 which)
+{
+    if (sCtrSlotTap != which || gMain.vblankCounter1 - sCtrSlotTapFrame > 1)
+        return FALSE;
+    sCtrSlotTap = 0xFF;
+    CtrLog_Write(CTR_LOG_INPUT, "corner: slot tap %u as its button on frame %lu", which,
+                 (unsigned long)gMain.vblankCounter1);
+    return TRUE;
+}
+#define CTR_TAP(which) CtrSlotTapped(which)
+#define CTR_INFO_WAITING() (sCtrInfoWaitFrame = gMain.vblankCounter1)
+#else
+#define CTR_INFO_WAITING() ((void)0)
+#define CTR_TAP(which) FALSE
+#endif
 
 // IWRAM bss
 static struct SpriteFrameImage *sImageTables_DigitalDisplay[NUM_DIG_DISPLAY_SPRITES];
@@ -1010,6 +1050,9 @@ static void Task_FadeToSlotMachine(u8 taskId)
     {
     case 0:
         BeginNormalPaletteFade(PALETTES_ALL, 0, 0, 0x10, RGB_BLACK);
+#ifdef PLATFORM_3DS
+        sCtrSlotEnter = TRUE;
+#endif
         gTasks[taskId].tState++;
         break;
     case 1:
@@ -1026,6 +1069,10 @@ void PlaySlotMachine(u8 machineId, MainCallback exitCallback)
 {
     u8 taskId;
 
+#ifdef PLATFORM_3DS
+    sCtrSlotExit = 0;
+    sCtrSlotExitViewKept = FALSE;
+#endif
     sSlotMachine = AllocZeroed(sizeof(*sSlotMachine));
     PlaySlotMachine_Internal(machineId, exitCallback);
     taskId = CreateTask(Task_FadeToSlotMachine, 0);
@@ -1220,6 +1267,10 @@ static void InitSlotMachine(void)
         sSlotMachine->reelPixelOffsets[i] %= REEL_HEIGHT;
     }
     AlertTVThatPlayerPlayedSlotMachine(GetCoins());
+#ifdef PLATFORM_3DS
+    CtrLog_Write(CTR_LOG_GAME, "corner: slots start machine %u coins %d lucky %u",
+                 sSlotMachine->machineId, sSlotMachine->coins, sSlotMachine->luckyGame);
+#endif
 }
 
 static void SlotMachineSetup_InitPalsSpritesTasks(void)
@@ -1347,7 +1398,7 @@ static bool8 SlotTask_HandleBetInput(struct Task *task)
 {
     s16 i;
 
-    if (JOY_NEW(SELECT_BUTTON))
+    if (JOY_NEW(SELECT_BUTTON) || CTR_TAP(CTR_SLOT_TAP_PAYOUTS))
     {
         OpenInfoBox(DIG_DISPLAY_INSERT_BET);
         sSlotMachine->state = SLOTTASK_WAIT_INFO_BOX;
@@ -1373,7 +1424,7 @@ static bool8 SlotTask_HandleBetInput(struct Task *task)
     else
     {
         // Increase bet
-        if (JOY_NEW(DPAD_DOWN) && sSlotMachine->coins != 0)
+        if ((JOY_NEW(DPAD_DOWN) || CTR_TAP(CTR_SLOT_TAP_BET)) && sSlotMachine->coins != 0)
         {
             PlaySE(SE_SHOP);
             LightenBetTiles(sSlotMachine->bet);
@@ -1382,11 +1433,11 @@ static bool8 SlotTask_HandleBetInput(struct Task *task)
         }
 
         // Maxed bet or finished betting
-        if (sSlotMachine->bet >= MAX_BET || (sSlotMachine->bet != 0 && JOY_NEW(A_BUTTON)))
+        if (sSlotMachine->bet >= MAX_BET || (sSlotMachine->bet != 0 && (JOY_NEW(A_BUTTON) || CTR_TAP(CTR_SLOT_TAP_SPIN))))
             sSlotMachine->state = SLOTTASK_START_SPIN;
 
         // Quit prompt
-        if (JOY_NEW(B_BUTTON))
+        if (JOY_NEW(B_BUTTON) || CTR_TAP(CTR_SLOT_TAP_QUIT))
             sSlotMachine->state = SLOTTASK_ASK_QUIT;
     }
     return FALSE;
@@ -1476,7 +1527,7 @@ static bool8 SlotTask_ResetBiasFailure(struct Task *task)
 // SLOTTASK_WAIT_REEL_STOP
 static bool8 SlotTask_WaitReelStop(struct Task *task)
 {
-    if (JOY_NEW(A_BUTTON))
+    if (JOY_NEW(A_BUTTON) || CTR_TAP(CTR_SLOT_TAP_STOP))
     {
         PlaySE(SE_CONTEST_PLACE);
         StopSlotReel(sSlotMachine->currentReel);
@@ -1564,6 +1615,12 @@ static bool8 SlotTask_CheckMatches(struct Task *task)
         if ((sSlotMachine->netCoinLoss += sSlotMachine->bet) > MAX_COINS)
             sSlotMachine->netCoinLoss = MAX_COINS;
     }
+#ifdef PLATFORM_3DS
+    CtrLog_Write(CTR_LOG_GAME, "corner: slots spin bet %d reels %d %d %d matches %04x payout %d coins %d bias %02x reeltime %u",
+                 sSlotMachine->bet, sSlotMachine->reelPositions[0], sSlotMachine->reelPositions[1],
+                 sSlotMachine->reelPositions[2], sSlotMachine->matches, sSlotMachine->payout, sSlotMachine->coins,
+                 sSlotMachine->machineBias, sSlotMachine->reelTimeSpinsLeft);
+#endif
     return FALSE;
 }
 
@@ -1671,9 +1728,37 @@ static bool8 SlotTask_AskQuit(struct Task *task)
 // SLOTTASK_HANDLE_QUIT_INPUT
 static bool8 SlotTask_HandleQuitInput(struct Task *task)
 {
-    s8 input = Menu_ProcessInputNoWrapClearOnChoose();
+    s8 input;
+
+#ifdef PLATFORM_3DS
+    // YES and NO side by side on the bottom screen: left and right move the
+    // game's cursor as up and down do; a tap on one answers it.
+    if (JOY_NEW(DPAD_LEFT) && Menu_GetCursorPos() != 0)
+        Menu_MoveCursorNoWrapAround(-1);
+    else if (JOY_NEW(DPAD_RIGHT) && Menu_GetCursorPos() != 1)
+        Menu_MoveCursorNoWrapAround(1);
+    if (sCtrSlotTap == CTR_SLOT_TAP_YES || sCtrSlotTap == CTR_SLOT_TAP_NO)
+    {
+        u8 answer = sCtrSlotTap == CTR_SLOT_TAP_YES ? 0 : 1;
+
+        if (CTR_TAP(sCtrSlotTap))
+        {
+            if (Menu_GetCursorPos() != answer)
+                Menu_MoveCursorNoWrapAround(answer ? 1 : -1);
+            EraseYesNoWindow();
+            input = answer;
+        }
+        else
+            input = Menu_ProcessInputNoWrapClearOnChoose();
+    }
+    else
+#endif
+    input = Menu_ProcessInputNoWrapClearOnChoose();
     if (input == 0) // Chose to quit
     {
+#ifdef PLATFORM_3DS
+        CtrSlotsKeepExitView(TRUE);
+#endif
         ClearDialogWindowAndFrame(0, TRUE);
         DarkenBetTiles(0);
         DarkenBetTiles(1);
@@ -1725,6 +1810,9 @@ static bool8 SlotTask_WaitMsg_NoMoreCoins(struct Task *task)
 {
     if (JOY_NEW(A_BUTTON | B_BUTTON))
     {
+#ifdef PLATFORM_3DS
+        CtrSlotsKeepExitView(FALSE);
+#endif
         ClearDialogWindowAndFrame(0, TRUE);
         sSlotMachine->state = SLOTTASK_END;
     }
@@ -1735,8 +1823,18 @@ static bool8 SlotTask_WaitMsg_NoMoreCoins(struct Task *task)
 static bool8 SlotTask_EndGame(struct Task *task)
 {
     SetCoins(sSlotMachine->coins);
+#ifdef PLATFORM_3DS
+    CtrLog_Write(CTR_LOG_GAME, "corner: slots end coins %d", sSlotMachine->coins);
+#endif
     TryPutFindThatGamerOnAir(GetCoins());
     BeginNormalPaletteFade(PALETTES_ALL, 0, 0, 16, RGB_BLACK);
+#ifdef PLATFORM_3DS
+    if (!sCtrSlotExitViewKept)
+        CtrSlotsKeepExitView(FALSE);
+    sCtrSlotExit = 1;
+    sCtrSlotExitFrames = 0;
+    sCtrSlotExitFade = 0;
+#endif
     sSlotMachine->state++; // SLOTTASK_FREE
     return FALSE;
 }
@@ -1746,6 +1844,12 @@ static bool8 SlotTask_FreeDataStructures(struct Task *task)
 {
     if (!gPaletteFade.active)
     {
+#ifdef PLATFORM_3DS
+        // hns937: black on both screens until the field's first frame.
+        sCtrSlotExit = 2;
+        sCtrSlotExitFrames = 0;
+        sCtrSlotExitViewKept = FALSE;
+#endif
         SetMainCallback2(sSlotMachine->prevMainCb);
         FREE_AND_SET_NULL(sImageTable_DigitalDisplay_Reel);
         FREE_AND_SET_NULL(sImageTable_DigitalDisplay_Time);
@@ -3874,8 +3978,17 @@ static void ReelTime_EndFailure(struct Task *task)
 static void LoadReelTimeWindowTilemap(s16 a0, s16 a1)
 {
     s16 i;
+#ifdef PORT_BRIDGE
+    // hns864: the window's entries inside the file, not past its stub. On
+    // the 3DS the array is a two-byte stand-in for the file: an entry past
+    // its first was read from whatever followed it in the executable, and
+    // Reel Time's window came in as scattered tiles over the reels.
+    const u16 *tilemap = Port_ResolveAssetPointer(sReelTimeWindow_Tilemap);
+#else
+    const u16 *tilemap = sReelTimeWindow_Tilemap;
+#endif
     for (i = 4; i < 15; i++)
-        LoadBgTilemap(1, &sReelTimeWindow_Tilemap[a1 + (i - 4) * 20], 2, 32 * i + a0);
+        LoadBgTilemap(1, &tilemap[a1 + (i - 4) * 20], 2, 32 * i + a0);
 }
 
 static void ClearReelTimeWindowTilemap(s16 a0)
@@ -3947,7 +4060,8 @@ static void InfoBox_AddText(struct Task *task)
 
 static void InfoBox_WaitInput(struct Task *task)
 {
-    if (JOY_NEW(B_BUTTON | SELECT_BUTTON))
+    CTR_INFO_WAITING();
+    if (JOY_NEW(B_BUTTON | SELECT_BUTTON) || CTR_TAP(CTR_SLOT_TAP_PAYOUTS))
     {
         FillWindowPixelBuffer(1, PIXEL_FILL(0));
         ClearWindowTilemap(1);
@@ -5048,13 +5162,25 @@ static void LoadReelBackground(void)
     u8 *dest;
     u8 i, j;
 
+#ifdef PORT_BRIDGE
+    // hns868 (Fable's lead, Cornsmut's choice: white as on the GBA): the
+    // tile's 32 bytes from the file, not from past its stub. Read from the
+    // stub, the reels' white backing came out mostly see-through: the reels
+    // were dark, and the digital display's sprites parked behind them (Reel
+    // Time's REEL, TIME and number) showed through a reel cell as scattered
+    // pieces.
+    const u8 *tile = Port_ResolveAssetPointer(sReelBackground_Tilemap);
+#else
+    const u8 *tile = sReelBackground_Tilemap;
+#endif
+
     sReelBackgroundSpriteSheet = AllocZeroed(sizeof(struct SpriteSheet));
     sReelBackground_Gfx = AllocZeroed(0x2000); // Background is plain white
     dest = sReelBackground_Gfx;
     for (i = 0; i < 0x40; i++)
     {
         for (j = 0; j < 0x20; j++, dest++)
-            *dest = sReelBackground_Tilemap[j];
+            *dest = tile[j];
     }
     sReelBackgroundSpriteSheet->data = sReelBackground_Gfx;
     sReelBackgroundSpriteSheet->size = 0x800;
@@ -7887,3 +8013,215 @@ static const struct SpritePalette sSlotMachineSpritePalettes[] =
 static const u32 sReelTimeGfx[] = INCBIN_U32("graphics/slot_machine/reel_time_gfx.4bpp.smol"); // reel_time_machine and reel_time_pikachu
 static const u16 sReelTimeWindow_Tilemap[] = INCBIN_U16("graphics/slot_machine/reel_time_window.bin");
 static const u16 sEmptyTilemap[] =  {0};
+
+#ifdef PLATFORM_3DS
+// Game Corner HD: the slot machine's state as the bottom screen's panel and
+// the top screen's sharp counters show it.
+bool CtrSlots_View(CtrSlotsView *view)
+{
+    u8 i;
+
+    if (sSlotMachine == NULL || gMain.callback2 != CB2_SlotMachine)
+        return false;
+    sCtrSlotEnter = FALSE;   // hns938: up, its panel fades in itself
+    // hns937: on the way out, the panel as it was when it began (YES and NO
+    // stayed; BET and SPIN came back at once), at the darkest the fade got.
+    if (sCtrSlotExit == 1)
+    {
+        *view = sCtrSlotExitView;
+        if (gPaletteFade.y > sCtrSlotExitFade)
+            sCtrSlotExitFade = gPaletteFade.y;
+        view->fade = sCtrSlotExitFade;
+        return true;
+    }
+    view->coins = sSlotMachine->coins < 0 ? 0 : sSlotMachine->coins;
+    view->payout = sSlotMachine->payout < 0 ? 0 : sSlotMachine->payout;
+    view->bet = sSlotMachine->bet;
+    view->reel = sSlotMachine->currentReel;
+    switch (sSlotMachine->state)
+    {
+    case SLOTTASK_BET_INPUT:          view->phase = CTR_SLOT_BET; break;
+    case SLOTTASK_WAIT_REEL_STOP:     view->phase = CTR_SLOT_STOP; break;
+    case SLOTTASK_HANDLE_QUIT_INPUT:  view->phase = CTR_SLOT_QUIT; break;
+    case SLOTTASK_WAIT_INFO_BOX:      view->phase = CTR_SLOT_INFO; break;
+    default:                          view->phase = CTR_SLOT_BUSY; break;
+    }
+    view->quitCursor = view->phase == CTR_SLOT_QUIT ? Menu_GetCursorPos() : 0;
+    for (i = 0; i < CTR_SLOT_PAYOUTS; ++i)
+        view->payouts[i] = sSlotPayouts[i];
+    view->fade = gPaletteFade.y;
+    view->infoReady = view->phase == CTR_SLOT_INFO && gMain.vblankCounter1 - sCtrInfoWaitFrame <= 1;
+    view->winning = sSlotMachine->state == SLOTTASK_WAIT_PAYOUT || sSlotMachine->state == SLOTTASK_END_PAYOUT;
+    return true;
+}
+
+// hns937: the panel kept for the way out; quit: YES was chosen.
+static void CtrSlotsKeepExitView(bool8 quit)
+{
+    memset(&sCtrSlotExitView, 0, sizeof(sCtrSlotExitView));
+    sCtrSlotExit = 0;
+    if (CtrSlots_View(&sCtrSlotExitView) && quit)
+    {
+        sCtrSlotExitView.phase = CTR_SLOT_QUIT;
+        sCtrSlotExitView.quitCursor = 0;
+    }
+    sCtrSlotExitView.fade = 0;
+    sCtrSlotExitViewKept = TRUE;
+}
+
+bool CtrGame_IsOverworld(void);
+
+// hns937: as CtrRoulette_ExitTick (roulette.c).
+uint8_t CtrSlots_ExitTick(unsigned long frame)
+{
+    static u8 sLogged;
+
+    switch (sCtrSlotExit)
+    {
+    case 1:
+        if (sLogged != 1)
+            CtrLog_Write(CTR_LOG_GAME, "corner: slots exit fade starts at frame %lu", frame);
+        break;
+    case 2:
+        if (sLogged != 2)
+            CtrLog_Write(CTR_LOG_GAME, "corner: slots exit black at frame %lu (fade began %u frames before)",
+                         frame, (unsigned)sCtrSlotExitFrames);
+        if (CtrGame_IsOverworld())
+        {
+            CtrLog_Write(CTR_LOG_GAME, "corner: slots exit field's first frame at frame %lu (fade %u%s)", frame,
+                         (unsigned)gPaletteFade.y, gPaletteFade.active ? ", active" : ", not active");
+            sCtrSlotExit = 3;
+            sCtrSlotExitFrames = 0;
+        }
+        else if (sCtrSlotExitFrames > 600)
+        {
+            CtrLog_Write(CTR_LOG_GAME, "corner: slots exit: no field after %u frames, black let go",
+                         (unsigned)sCtrSlotExitFrames);
+            sCtrSlotExit = 0;
+        }
+        break;
+    case 3:
+        if ((sCtrSlotExitFrames > 2 && (!gPaletteFade.active || gPaletteFade.y == 0)) || sCtrSlotExitFrames > 120)
+        {
+            CtrLog_Write(CTR_LOG_GAME, "corner: slots exit field faded in at frame %lu (%u frames)", frame,
+                         (unsigned)sCtrSlotExitFrames);
+            sCtrSlotExit = 0;
+        }
+        break;
+    }
+    sLogged = sCtrSlotExit;
+    if (sCtrSlotExit && sCtrSlotExitFrames < 0xFFFF)
+        ++sCtrSlotExitFrames;
+    return sCtrSlotExit;
+}
+
+// hns938: as CtrRoulette_EnterFade (roulette.c).
+uint8_t CtrSlots_EnterFade(void)
+{
+    if (!sCtrSlotEnter)
+        return 0xFF;
+    if (gMain.callback2 == CB2_SlotMachineSetup || gMain.callback2 == CB2_SlotMachine)
+        return 16;
+    return gPaletteFade.y > 16 ? 16 : gPaletteFade.y;
+}
+
+uint8_t CtrSlots_ExitPhase(void)
+{
+    return sCtrSlotExit;
+}
+
+uint8_t CtrSlots_ExitFieldFade(void)
+{
+    if (sCtrSlotExit == 2)
+        return 16;
+    if (sCtrSlotExit == 3 && gPaletteFade.active)
+        return gPaletteFade.y > 16 ? 16 : gPaletteFade.y;
+    return 0;
+}
+
+/*
+ * Game Corner HD: the reel symbols as the game has them loaded - each one's
+ * first OBJ tile, its 32 x 32 pixels (palette indices, 0 see-through) and
+ * the reels' palette unfaded - and the fade that palette is under now. The
+ * 3DS draws the reels' sprites at its own resolution from them; what lands,
+ * the odds and the payouts are the game's own and untouched.
+ */
+bool CtrSlots_Symbols(CtrSlotSymbols *out)
+{
+    u8 pal, s;
+    const u8 *vram = (const u8 *)OBJ_VRAM0;
+    unsigned top = 0, ch = 0;
+    const u16 *unfaded, *faded;
+
+    if (sSlotMachine == NULL || gMain.callback2 != CB2_SlotMachine)
+        return false;
+    pal = IndexOfSpritePaletteTag(PALTAG_REEL);
+    if (pal == 0xFF)
+        return false;
+    for (s = 0; s < CTR_SLOT_SYMBOLS; ++s)
+    {
+        u16 tile = GetSpriteTileStartByTag(GFXTAG_7_RED + s);
+        int x, y;
+
+        if (tile == 0xFFFF)
+            return false;
+        out->tile[s] = tile;
+        for (y = 0; y < 32; ++y)
+            for (x = 0; x < 32; ++x)
+            {
+                u8 byte = vram[(tile + (y / 8) * 4 + x / 8) * 32 + (y % 8) * 4 + (x % 8) / 2];
+
+                out->pixels[s][y * 32 + x] = (x & 1) ? byte >> 4 : byte & 15;
+            }
+    }
+    out->paletteNum = pal;
+    unfaded = gPlttBufferUnfaded + 0x100 + pal * 16;
+    faded = gPlttBufferFaded + 0x100 + pal * 16;
+    memcpy(out->palette, unfaded, sizeof(out->palette));
+    /* The fade: how far the brightest channel of the brightest colour has
+     * gone towards black, or the darkest towards white. */
+    out->fade = 0;
+    out->fadeWhite = FALSE;
+    for (s = 1; s < 16; ++s)
+        for (unsigned c = 0; c < 3; ++c)
+            if (((unfaded[s] >> (c * 5)) & 31) > top)
+            {
+                top = (unfaded[s] >> (c * 5)) & 31;
+                ch = s * 4 + c;
+            }
+    if (top > 0)
+    {
+        unsigned u = (unfaded[ch / 4] >> ((ch % 4) * 5)) & 31, f = (faded[ch / 4] >> ((ch % 4) * 5)) & 31;
+
+        if (f < u)
+            out->fade = (u8)((u - f) * 16 / u);
+        else
+        {
+            unsigned low = 31, lu = 0, lf = 0;
+
+            for (s = 1; s < 16; ++s)
+                for (unsigned c = 0; c < 3; ++c)
+                    if (((unfaded[s] >> (c * 5)) & 31) < low)
+                    {
+                        low = (unfaded[s] >> (c * 5)) & 31;
+                        lu = low;
+                        lf = (faded[s] >> (c * 5)) & 31;
+                    }
+            if (lf > lu && lu < 31)
+            {
+                out->fade = (u8)((lf - lu) * 16 / (31 - lu));
+                out->fadeWhite = TRUE;
+            }
+        }
+    }
+    return true;
+}
+
+void CtrSlots_Tap(uint8_t which)
+{
+    if (sSlotMachine == NULL)
+        return;
+    sCtrSlotTap = which;
+    sCtrSlotTapFrame = gMain.vblankCounter1;
+}
+#endif

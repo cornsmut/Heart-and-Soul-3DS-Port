@@ -56,6 +56,9 @@ static unsigned sScenes;
 static unsigned sSwapStatus;
 static unsigned sPyramidBag;
 static unsigned sHand;
+/* Game Corner work (gamecorner branch): corner=1 Goldenrod's (slots and
+ * Voltorb Flip), corner=2 Celadon's (slots and roulette); coins=N. */
+static unsigned sCorner, sCornerCoins = 3000;
 static unsigned sAtX, sAtY;   /* at=X,Y: where a scene puts the player (0: the scene's) */
 static unsigned sSongs;
 static unsigned sWeather;
@@ -232,6 +235,10 @@ uint8_t CtrTour_Requested(void)
                     sSwapStatus = value;
                 else if (sscanf(line, "pyramidbag=%u", &value) == 1)
                     sPyramidBag = value;
+                else if (sscanf(line, "corner=%u", &value) == 1)
+                    sCorner = value;
+                else if (sscanf(line, "coins=%u", &value) == 1)
+                    sCornerCoins = value > 9999 ? 9999 : value;
                 else if (sscanf(line, "hand=%u", &value) == 1)
                     sHand = value;
                 else if (sscanf(line, "at=%u,%u", &sAtX, &sAtY) == 2)
@@ -553,6 +560,20 @@ bool CtrTour_At(uint16_t *x, uint16_t *y)
     *x = (uint16_t)sAtX;
     *y = (uint16_t)sAtY;
     return true;
+}
+
+/* corner=N: after the first map's picture the player is put in that Game
+ * Corner with the Coin Case and coins= coins (3000 if not given), free to
+ * play by hand. The tour never saves, so the player's own save and coins are
+ * left as they are. */
+uint8_t CtrTour_Corner(void)
+{
+    return sRequested > 0 ? (uint8_t)sCorner : 0;
+}
+
+uint16_t CtrTour_CornerCoins(void)
+{
+    return (uint16_t)sCornerCoins;
 }
 
 uint8_t CtrTour_Hand(void)

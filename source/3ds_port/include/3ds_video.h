@@ -1,6 +1,7 @@
 #ifndef CTR_VIDEO_H
 #define CTR_VIDEO_H
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* Reserve a voxel transfer (at most a split and a copy) before touching its
@@ -289,6 +290,13 @@ enum
      * put the box just above its bottom edge (8 pixels). It sat at the left
      * before (hns567, on two consoles). */
     CTR_CENTRED_LINK_SAVE,
+    /* The Game Corners' slot machine (slot_machine.c): the GBA picture 1:1,
+     * sharp, at x 80-319, y 40-199 of the top screen, inside Cornsmut's
+     * cabinet (3ds_slot_cabinet.h), whose window is there. */
+    CTR_CENTRED_SLOTS,
+    /* hns873: the roulette tables (roulette.c) the same, 1:1 at x 80-319,
+     * y 40-199, inside Cornsmut's frame (3ds_roulette_art.h). */
+    CTR_CENTRED_ROULETTE,
     CTR_CENTRED_SCREENS
 };
 void CtrVideo_SetCentred(unsigned screen);
@@ -406,6 +414,19 @@ uint32_t CtrVideo_TextMapOffset(unsigned x, unsigned y, unsigned size);
 uint32_t CtrVideo_Texel(unsigned x, unsigned y, unsigned width);
 uint32_t CtrVideo_RGBA8(uint16_t color, bool opaque);
 uint16_t CtrVideo_RGBA5551(uint16_t color);
+/* Without VIVID COLORS: for per-channel tables (sDirectLut). */
+uint16_t CtrVideo_RGBA5551Raw(uint16_t color);
+/* hns883 VIVID COLORS (emulator only): 0 off, 1 low, 2 high. The level's
+ * tables (BGR555 for the two conversions above, RGB565 for painted art), the
+ * painted pictures' 8-bit pixels in place; gCtrVividGeneration changes with
+ * each new level, so anything made from them knows to make itself again. */
+int CtrVideo_VividLevel(void);
+bool CtrVideo_SetVividLevel(int level);
+uint16_t CtrVideo_Vivid565(uint16_t color);
+void CtrVideo_Vivid8(uint8_t *rgb, size_t pixels);
+extern uint32_t gCtrVividGeneration;
+/* The setting read again and every colour shown made again (3ds_video.c). */
+void CtrVideo_VividChanged(void);
 unsigned CtrVideo_ObjTile(unsigned base, unsigned x, unsigned y,
                           unsigned width, bool color256, bool mapping1d);
 int32_t CtrVideo_AffineReference(uint32_t value);

@@ -11,6 +11,12 @@
 #include "3ds_gpumem.h"
 #include "3ds_video.h"
 #include "3ds_data.h"
+#include "3ds_slot_cabinet.h"
+#define ROULETTE_ART_WHEEL
+#include "3ds_roulette_art.h"
+#include "3ds_dex_frame.h"
+#include "3ds_slot_lever.h"
+#include "3ds_gamecorner.h"
 #include "3ds_bottom.h"
 #include "ctr_battle_layout.h"
 #include "3ds_battle_hud.h"
@@ -433,6 +439,9 @@ static bool sStageZoomedRequested, sStageZoomed;
 /* This frame is one GBA picture, magnified to the screen's height (GBA view,
  * or a battle under BATTLE_GBA). */
 static bool sGbaPicture;
+/* hns934: the roulette's way out this frame (CtrRoulette_ExitTick). */
+static uint8_t sRouletteExit;
+static bool sCornerEnterBlack;
 static bool sCentred;
 static unsigned sCentredRequested, sCentredScreen;
 static bool sBattleRequested, sBattle;
@@ -1048,6 +1057,21 @@ static void ClipToView(void)
     sClipY0 = VIEW_TOP;
     sClipX1 = VIEW_RIGHT;
     sClipY1 = VIEW_BOTTOM;
+    /*
+     * hns906: the slot machine and the roulette are drawn inside Cornsmut's
+     * cabinet and table frames, which cover everything round the 240x160
+     * picture: the layers are no longer composed out there to be covered.
+     * The roulette's turning wheel is an affine layer repeated across the
+     * margins, 3,200 quads a frame, 15 ms of the Old 3DS XL's 20: 29 fps.
+     */
+    if (sCentred && !sStageZoomed && !sGbaPicture
+     && (sCentredScreen == CTR_CENTRED_ROULETTE || sCentredScreen == CTR_CENTRED_SLOTS))
+    {
+        if (sClipX0 < 0) sClipX0 = 0;
+        if (sClipY0 < 0) sClipY0 = 0;
+        if (sClipX1 > 240) sClipX1 = 240;
+        if (sClipY1 > 160) sClipY1 = 160;
+    }
 }
 
 /* Per-frame time in the layer walk and in the sprites, reported with fps. */
@@ -2261,6 +2285,9 @@ static void DirectBuffers(void)
 /* One picture row of the atlas's cells and of the texture's own copy. */
 static void DirectConvertRow(unsigned y)
 {
+    /* hns883: VIVID COLORS on the painted picture's own colours, once a row
+     * as it is read (its per-channel table, sDirectLut, can't do it). */
+    CtrVideo_Vivid8(sDirectRgb + y * DIRECT_W * 3, DIRECT_W);
     for (unsigned x = 0; x < DIRECT_W; ++x)
     {
         unsigned i = y * DIRECT_W + x, cell = (y >> 3) * (DIRECT_W / 8) + (x >> 3), at = (y & 7) * 8 + (x & 7);
@@ -2486,7 +2513,7 @@ static void DirectLutMake(void)
     for (unsigned r = 0; r < 16; ++r)
         for (unsigned ch = 0; ch < 3; ++ch)
             for (unsigned v = 0; v < 32; ++v)
-                sDirectLut[r][ch][v] = CtrVideo_RGBA5551(DirectPixel((uint16_t)(v << (ch * 5)), r)) & mask[ch];
+                sDirectLut[r][ch][v] = CtrVideo_RGBA5551Raw(DirectPixel((uint16_t)(v << (ch * 5)), r)) & mask[ch];
     sDirectLutValid = true;
 }
 
@@ -12205,8 +12232,207 @@ static void BottomTransfer(void)
     /* Into the buffer not shown (two since hns604); shown from the next
      * frame's VBlank (CtrBottom_Commit, CtrVideo_Present). */
     CtrBottom_GpuColumns((int)columns, true);
+    /* In an emulator EmuBottomTransfer has copied all 320 columns already. */
+    if (CtrBottom_EmuGpu()) return;
     C3D_SyncDisplayTransfer((u32 *)sBottom->frameBuf.colorBuf, GX_BUFFER_DIM(BOTTOM_SIZE, columns),
                             fb, GX_BUFFER_DIM(BOTTOM_SIZE, columns),
+                            GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0)
+                            | GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGB565)
+                            | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565)
+                            | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+    GpuStartEarly();
+}
+
+/*
+ * hns881 (Fable's option 1): in an emulator (CtrBottom_EmuGpu) the bottom
+ * screen reaches its framebuffer only through the GPU, so Azahar above 1x
+ * keeps it as an upscaled surface (sharp) instead of stretching what the
+ * CPU wrote (soft; any CPU store drops the upscaled surface). The CPU's
+ * columns - the whole screen for MAP, the trainer card, SAVE, OPTION; the
+ * menu column beside POKeMON and BAG - come from the copy the bottom code
+ * writes instead of the framebuffer (CtrBottom_Shadow, tinted already),
+ * drawn into sBottom with nearest sampling, one texel a pixel, and copied to
+ * the framebuffer whole at the start of the next frame, as BottomTransfer
+ * does. The texture is filled again only when the copy changed. On a 3DS
+ * none of this runs.
+ */
+static C3D_Tex sEmuTex;
+static bool sEmuTexReady, sEmuTexFailed, sEmuPending;
+static uint32_t sEmuTexVersion, sEmuTexGeneration;
+static const uint16_t *sEmuTexLit;
+static int sEmuTexLight[3];
+
+/*
+ * hns883: VIVID COLORS set (ENHANCEMENTS, an emulator only): the level read
+ * again and, when it changed, every palette colour converted again by making
+ * the copy kept for comparing (sPalette) differ everywhere, so the next
+ * palette pass converts and re-stamps every bank (tiles decoded afresh).
+ * Painted battle pictures change at the next battle; the slot cabinet,
+ * roulette frame and the emulator's bottom screen at their next drawing.
+ */
+void CtrVideo_VividChanged(void)
+{
+    int want = CtrBottom_EmuGpu() ? CtrSettings_GetInt("vivid_colors", 0) : 0;
+
+    if (want == CtrVideo_VividLevel())
+        return;
+    if (!CtrVideo_SetVividLevel(want))
+    {
+        CtrLog_Write(CTR_LOG_ERROR, "vivid colors: no memory for the tables; off");
+        return;
+    }
+    for (unsigned i = 0; i < sizeof(sPalette) / sizeof(sPalette[0]); ++i)
+        sPalette[i] ^= 0x8000;
+    sDirectLutValid = false;
+    static const char *const names[] = {"off", "low: soft ceiling 1.15", "medium: soft ceiling 1.35",
+                                        "high: soft ceiling 1.50"};
+    CtrLog_Write(CTR_LOG_VIDEO, "vivid colors: level %d (%s)", want,
+                 want >= 0 && want < (int)(sizeof(names) / sizeof(names[0])) ? names[want] : "?");
+}
+
+/*
+ * hns887: VIVID COLORS before the bottom screen's light of the hour, not
+ * after (Cornsmut: don't boost the darkening). The emulator's copy of the
+ * bottom screen is already tinted (CtrBottom_SetTint), so each colour is
+ * taken back to its untinted value, boosted, then tinted again: one table
+ * for the current light and VIVID level, rebuilt when either changes (the
+ * light at most once a second). Without a light: CtrVideo_Vivid565 alone.
+ */
+static uint16_t *sEmuVividLit;
+static int sEmuVividLight[3];
+static uint32_t sEmuVividLitGeneration;
+
+static const uint16_t *EmuVividLit(void)
+{
+    int light[3];
+
+    if (!CtrVideo_VividLevel() || !CtrBottom_GetTint(light))
+        return NULL;
+    for (unsigned i = 0; i < 3; ++i)
+        if (light[i] < 1) light[i] = 1;
+    if (sEmuVividLit && sEmuVividLitGeneration == gCtrVividGeneration
+     && memcmp(light, sEmuVividLight, sizeof(light)) == 0)
+        return sEmuVividLit;
+    if (!sEmuVividLit)
+        sEmuVividLit = malloc(65536 * sizeof(uint16_t));
+    if (!sEmuVividLit)
+        return NULL;
+    for (unsigned c = 0; c < 65536; ++c)
+    {
+        unsigned r = c >> 11, g = (c >> 5) & 63, b = c & 31;
+
+        /* The smallest untinted value the light maps here (the light rounds
+         * down): nearest to boosting before the light, 0.3-0.8 of 255 off
+         * against 2-5.5 for boosting the tinted colour (hns886). */
+        r = (r * 256 + light[0] - 1) / light[0];
+        g = (g * 256 + light[1] - 1) / light[1];
+        b = (b * 256 + light[2] - 1) / light[2];
+        uint16_t v = CtrVideo_Vivid565((uint16_t)((r > 31 ? 31 : r) << 11 | (g > 63 ? 63 : g) << 5 | (b > 31 ? 31 : b)));
+
+        r = ((v >> 11) * light[0]) >> 8;
+        g = (((v >> 5) & 63) * light[1]) >> 8;
+        b = ((v & 31) * light[2]) >> 8;
+        sEmuVividLit[c] = (uint16_t)(r << 11 | g << 5 | b);
+    }
+    memcpy(sEmuVividLight, light, sizeof(light));
+    sEmuVividLitGeneration = gCtrVividGeneration;
+    return sEmuVividLit;
+}
+
+static void EmuBottomDraw(int from)
+{
+    uint32_t version;
+    const uint16_t *shadow = CtrBottom_Shadow(&version);
+
+    if (!sBottom || !shadow)
+        return;
+    if (from < BOTTOM_WIDTH)
+    {
+        if (!sEmuTexReady && !sEmuTexFailed)
+        {
+            if (!C3D_TexInit(&sEmuTex, 512, 256, GPU_RGB565))
+            {
+                sEmuTexFailed = true;
+                CtrLog_Write(CTR_LOG_VIDEO, "emulator bottom screen: no memory for its texture");
+                return;
+            }
+            memset(sEmuTex.data, 0, 512 * 256 * sizeof(uint16_t));
+            C3D_TexSetFilter(&sEmuTex, GPU_NEAREST, GPU_NEAREST);
+            sEmuTexReady = true;
+            sEmuTexVersion = version - 1;
+            CtrLog_Write(CTR_LOG_VIDEO, "emulator bottom screen: drawn by the GPU from the CPU's copy");
+        }
+        if (!sEmuTexReady)
+            return;
+        const uint16_t *lit = EmuVividLit();
+
+        if (version != sEmuTexVersion || sEmuTexGeneration != gCtrVividGeneration || lit != sEmuTexLit
+         || (lit && memcmp(sEmuVividLight, sEmuTexLight, sizeof(sEmuTexLight)) != 0))
+        {
+            PORT_PROF_BEGIN(dFill);
+            uint16_t *data = sEmuTex.data;
+            int x0, x1, r0, r1;
+            bool some = CtrBottom_ShadowDirty(&x0, &x1, &r0, &r1);
+
+            /* hns897: only what the bottom code wrote since the last fill
+             * (a battle's text box or HP bar, not all 76,800 pixels); all of
+             * it when the colours changed (VIVID level or the light). */
+            if (sEmuTexGeneration != gCtrVividGeneration || lit != sEmuTexLit
+             || (lit && memcmp(sEmuVividLight, sEmuTexLight, sizeof(sEmuTexLight)) != 0) || !some)
+            {
+                x0 = 0; x1 = BOTTOM_WIDTH; r0 = 0; r1 = BOTTOM_SIZE;
+            }
+            if (x0 < 0) x0 = 0;
+            if (x1 > BOTTOM_WIDTH) x1 = BOTTOM_WIDTH;
+            if (r0 < 0) r0 = 0;
+            if (r1 > BOTTOM_SIZE) r1 = BOTTOM_SIZE;
+            /* The framebuffer's layout: column x from the bottom up (x * 240 + 239 - y),
+             * so a column's rows [r0, r1) are the texture's [240 - r1, 240 - r0). */
+            for (int x = x0; x < x1; ++x)
+            {
+                const uint16_t *column = shadow + x * BOTTOM_SIZE;
+
+                if (lit)
+                    for (int y = BOTTOM_SIZE - r1; y < BOTTOM_SIZE - r0; ++y)
+                        data[CtrVideo_Texel(x, y, 512)] = lit[column[BOTTOM_SIZE - 1 - y]];
+                else
+                    for (int y = BOTTOM_SIZE - r1; y < BOTTOM_SIZE - r0; ++y)
+                        data[CtrVideo_Texel(x, y, 512)] = CtrVideo_Vivid565(column[BOTTOM_SIZE - 1 - y]);
+            }
+            C3D_TexFlush(&sEmuTex);
+            PORT_PROF_END(dFill, PORT_PROF_D_FILL);
+            sEmuTexVersion = version;
+            sEmuTexGeneration = gCtrVividGeneration;
+            sEmuTexLit = lit;
+            memcpy(sEmuTexLight, sEmuVividLight, sizeof(sEmuTexLight));
+        }
+        {
+            const Tex3DS_SubTexture part = {(u16)(BOTTOM_WIDTH - from), BOTTOM_SIZE, from / 512.0f, 1,
+                                            BOTTOM_WIDTH / 512.0f, 1 - BOTTOM_SIZE / 256.0f};
+
+            SceneOn(sBottom);
+            C2D_SceneSize(BOTTOM_SIZE, BOTTOM_WIDTH, true);
+            C2D_ViewReset();
+            C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+            BlendForget();
+            C2D_Flush();
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+            C2D_DrawImageAt((C2D_Image){&sEmuTex, &part}, (float)from, 0, 0, NULL, 1, 1);
+            C2D_Flush();
+            BlendForget();
+        }
+    }
+    sEmuPending = true;
+}
+
+static void EmuBottomTransfer(void)
+{
+    u32 *fb = (u32 *)gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
+
+    sEmuPending = false;
+    if (!sBottom || !fb || gfxGetScreenFormat(GFX_BOTTOM) != GSP_RGB565_OES) return;
+    C3D_SyncDisplayTransfer((u32 *)sBottom->frameBuf.colorBuf, GX_BUFFER_DIM(BOTTOM_SIZE, BOTTOM_WIDTH),
+                            fb, GX_BUFFER_DIM(BOTTOM_SIZE, BOTTOM_WIDTH),
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0)
                             | GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGB565)
                             | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565)
@@ -12775,6 +13001,1056 @@ static void RenderTallTop(C3D_RenderTarget *target)
     C3D_FrameSplit(0);
 }
 
+/*
+ * hns853: the slot machine (CTR_CENTRED_SLOTS). Cornsmut's cabinet, made with
+ * Google Gemini at 2560x1536 and scaled to 400x240 (3ds_slot_cabinet.h),
+ * fills the top screen; the GBA picture goes over its window at 1:1 and
+ * unfiltered, x 80-319, y 40-199, so every pixel the game draws is one
+ * screen pixel. hns856: Cornsmut's third cabinet (Gemini, 2560x1536, its
+ * window 1536x1010 at x 512, y 346): fitted by taking 90 plain rows off the
+ * hood's top, the window 1.4% taller and the plain base strip under the
+ * deck twice as tall, so after the scale the window is the picture's place
+ * to the pixel (scripts/gen_slot_cabinet.py's input is the fitted 400x240). The cabinet follows the
+ * game's fade to and from black.
+ */
+static C3D_Tex sCabinetTex;
+static bool sCabinetReady, sCabinetFailed;
+
+/*
+ * hns855: the cabinet comes alive as the reels start (the game going from
+ * the bet to the reels turning): the lever is pulled and springs back (its
+ * frames made from the cabinet's own lever, 3ds_slot_lever.h, written into
+ * the cabinet's texture), the three buttons light in turn, and a shine runs
+ * down both side panels. hns856: the marquee's bulbs flash all the time,
+ * faster as the reels start. All of it outside the game's picture.
+ */
+#define SLOT_ANIM_FRAMES 52
+static int sSlotAnim = -1, sSlotLeverShown;
+static uint8_t sSlotLastPhase = 0xFF, sSlotLastSettled = 0xFF;
+
+static void SlotLeverShow(int frame)
+{
+    uint16_t *data = sCabinetTex.data;
+
+    if (frame == sSlotLeverShown)
+        return;
+    for (unsigned y = 0; y < SLOT_LEVER_H; ++y)
+        for (unsigned x = 0; x < SLOT_LEVER_W; ++x)
+            data[CtrVideo_Texel(SLOT_LEVER_X + x, SLOT_LEVER_Y + y, 512)] = sSlotLever[frame][y * SLOT_LEVER_W + x];
+    C3D_TexFlush(&sCabinetTex);
+    sSlotLeverShown = frame;
+}
+
+static void SlotAnimStep(const CtrSlotsView *view, bool live)
+{
+    int t, lever;
+
+    /* hns857: the game passes through other states (CTR_SLOT_BUSY) between
+     * the bet and the reels turning, so hns855's "straight from the bet"
+     * never matched and the lever never moved. Now: the reels start turning
+     * and the last settled phase before them was the bet. */
+    if (live && view->phase == CTR_SLOT_STOP && sSlotLastPhase != CTR_SLOT_STOP && sSlotLastSettled == CTR_SLOT_BET)
+    {
+        sSlotAnim = 0;
+        CtrLog_Write(CTR_LOG_VIDEO, "slots: the cabinet's lever pulled as the reels start");
+    }
+    sSlotLastPhase = live ? view->phase : 0xFF;
+    if (!live)
+        sSlotLastSettled = 0xFF;
+    else if (view->phase != CTR_SLOT_BUSY)
+        sSlotLastSettled = view->phase;
+    if (sSlotAnim < 0)
+    {
+        SlotLeverShow(0);
+        return;
+    }
+    t = sSlotAnim++;
+    if (sSlotAnim >= SLOT_ANIM_FRAMES)
+        sSlotAnim = -1;
+    /* Down in 14 frames, held 4, back up in 10. */
+    lever = t < 14 ? t / 2 : t < 18 ? SLOT_LEVER_FRAMES - 1
+          : t < 28 ? (SLOT_LEVER_FRAMES - 1) - (t - 18) * (SLOT_LEVER_FRAMES - 1) / 9 : 0;
+    if (lever < 0) lever = 0;
+    SlotLeverShow(lever);
+}
+
+static void SlotAnimGlow(void)
+{
+    static unsigned sTick;
+    int t = sSlotAnim - 1;
+    unsigned tick = sTick++;
+    CtrSlotsView view;
+    bool win = CtrSlots_View(&view) && view.winning;
+
+    /* hns860: the bottom screen's bulbs follow these (3ds_bottom_ui.c).
+     * hns862: while a win is paid out, all of them flash together, five
+     * times a second. */
+    gCtrSlotBulbs = (uint8_t)(t >= 0 ? 2 + (unsigned)(t / 3) % 3 : win ? 5 + (tick / 6) % 2 : (tick / 30) % 2);
+    {
+        static const uint8_t pattern[6] = {1, 2, 4, 7, 0, 7};
+
+        gCtrSlotWinButtons = win ? pattern[(tick / 8) % 6] : 0;
+    }
+    C2D_Flush();
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE, GPU_SRC_ALPHA, GPU_ONE);
+    /* hns856: the marquee's bulbs flash: every other bulb in turn, half a
+     * second each, at rest; a fast chase of every third while the reels
+     * start (the animation's frames). */
+    for (int i = 0; i < SLOT_BULBS; ++i)
+    {
+        bool on = CtrSlot_BulbLit(i, gCtrSlotBulbs);
+
+        if (on)
+            C2D_DrawCircleSolid(sSlotBulbs[i][0], sSlotBulbs[i][1], 0, 4.5f, C2D_Color32(255, 240, 160, 150));
+    }
+    /* hns863: a win lights the buttons in their pattern. */
+    for (int i = 0; i < 3 && gCtrSlotWinButtons; ++i)
+        if ((gCtrSlotWinButtons >> i) & 1)
+            C2D_DrawEllipseSolid(sSlotButtons[i][0] - 8, sSlotButtons[i][1] - 5, 0, 16, 10,
+                                 C2D_Color32(255, 255, 220, 130));
+    if (t >= 0)
+    {
+        /* The buttons, green then yellow then red, 10 frames each. */
+        for (int i = 0; i < 3; ++i)
+        {
+            int b = t - 8 * i;
+
+            if (b >= 0 && b < 10)
+                C2D_DrawEllipseSolid(sSlotButtons[i][0] - 8, sSlotButtons[i][1] - 5, 0, 16, 10,
+                                     C2D_Color32(255, 255, 220, (u8)(140 - b * 12)));
+        }
+        /* A shine down both side panels. */
+        for (int k = 0; k < 2; ++k)
+        {
+            int x0 = sSlotPanels[k][0], top0 = sSlotPanels[k][1], height = sSlotPanels[k][3];
+            int y = top0 - 2 + t * (height + 12) / 48;
+            int top = y < top0 ? top0 : y, bottom = y + 10 > top0 + height ? top0 + height : y + 10;
+
+            if (bottom > top)
+                C2D_DrawRectSolid(x0, top, 0, sSlotPanels[k][2], bottom - top, C2D_Color32(255, 250, 210, 70));
+        }
+    }
+    C2D_Flush();
+    BlendForget();
+}
+
+static uint32_t sCabinetGeneration, sRouletteGeneration, sRouletteWheelGeneration;
+
+static void SlotsCabinetDraw(void)
+{
+    const Tex3DS_SubTexture picture = {240, 160, CTR_STAGE_X / 512.0f, 1 - CTR_STAGE_Y / 256.0f,
+                                       (CTR_STAGE_X + 240) / 512.0f, 1 - (CTR_STAGE_Y + 160) / 256.0f};
+
+    C2D_ViewReset();
+    if (!sCabinetReady && !sCabinetFailed)
+    {
+        if (!C3D_TexInit(&sCabinetTex, 512, 256, GPU_RGB565))
+        {
+            sCabinetFailed = true;
+            CtrLog_Write(CTR_LOG_VIDEO, "slots: no memory for the cabinet; the picture alone");
+        }
+        else
+        {
+            memset(sCabinetTex.data, 0, 512 * 256 * sizeof(uint16_t));
+            C3D_TexSetFilter(&sCabinetTex, GPU_NEAREST, GPU_NEAREST);
+            sCabinetReady = true;
+            sCabinetGeneration = gCtrVividGeneration - 1;
+            CtrLog_Write(CTR_LOG_VIDEO, "slots: the cabinet round the GBA picture at 1:1 (x 80-319, y 40-199)");
+        }
+    }
+    if (sCabinetReady && sCabinetGeneration != gCtrVividGeneration)
+    {
+        uint16_t *data = sCabinetTex.data;
+
+        /* Filled again for a new VIVID COLORS level (hns883). */
+        for (unsigned y = 0; y < SLOT_CABINET_H; ++y)
+            for (unsigned x = 0; x < SLOT_CABINET_W; ++x)
+                data[CtrVideo_Texel(x, y, 512)] = CtrVideo_Vivid565(sSlotCabinet[y * SLOT_CABINET_W + x]);
+        C3D_TexFlush(&sCabinetTex);
+        sCabinetGeneration = gCtrVividGeneration;
+    }
+    if (sCabinetReady)
+    {
+        const Tex3DS_SubTexture whole = {SLOT_CABINET_W, SLOT_CABINET_H, 0, 1, SLOT_CABINET_W / 512.0f,
+                                         1 - SLOT_CABINET_H / 256.0f};
+        CtrSlotsView view;
+        C2D_ImageTint tint;
+        float dark = 0;
+
+        bool live;
+
+        memset(&view, 0, sizeof(view));
+        live = CtrSlots_View(&view);
+        if (live && view.fade)
+            dark = (view.fade > 16 ? 16 : view.fade) / 16.0f;
+        /* hns938 (Cornsmut): the cabinet black until the game is up (it
+         * showed bright round a black window for a few frames on the way
+         * in, before the game's fade in began). */
+        if (!live)
+            dark = 1;
+        SlotAnimStep(&view, live);
+        C2D_PlainImageTint(&tint, C2D_Color32(0, 0, 0, 255), dark);
+        Blend(5, false, false);
+        C2D_DrawImageAt((C2D_Image){&sCabinetTex, &whole}, 0, 0, 0, &tint, 1, 1);
+        if (!dark)
+            SlotAnimGlow();
+    }
+    Blend(5, false, false);
+    SurfaceFilter(GPU_NEAREST);
+    C2D_DrawImageAt((C2D_Image){&sSurface, &picture}, (CTR_GAME_WIDTH - 240) / 2, (CTR_GAME_HEIGHT - 160) / 2, 0, NULL,
+                    1, 1);
+}
+
+/*
+ * hns888: while a catch's Pokedex page is on the bottom screen (as it was),
+ * the top screen shows Cornsmut's Pokedex frame (3ds_dex_frame.h, Gemini)
+ * with the caught Pokemon in the frame's black opening (DEX_DISPLAY_*) as on
+ * a Game Boy: the page's own sprite, each colour one of Cornsmut's four
+ * greens by how light it is among the sprite's colours, doubled, on the
+ * lightest green. Before, the top screen kept the battle's last frame. The
+ * frame follows the page's fade from black; VIVID COLORS boosts the frame,
+ * not the four greens.
+ *
+ * hns889: the textures in VRAM, filled from copies in ordinary heap through
+ * a 16 KiB linear staging block (hns888's linear-memory texture failed in a
+ * battle, where linear memory is all taken).
+ *
+ * hns892: Cornsmut's new frame (Gemini, drawn as pixel art on a 200x120
+ * grid; hns890-891's smoothed larger frames looked soft to him) at twice its
+ * size with square pixels: sharp on a 3DS and at any size in Azahar. The
+ * Game Boy screen is its own texture at 1:1, also square pixels. Both go to
+ * VRAM while the page is still black (96 KiB).
+ *
+ * hns895: Cornsmut: the battle's front sprite again (hns893-894 tried the
+ * menu icon), in the Game Boy greens at 2x, with a gentle bob: up and down
+ * 2 screen pixels once every 1.5 seconds. The screen's light green is drawn
+ * as a plain rectangle and the sprite's own 128x128 square (its background
+ * the same green) moves on it, so nothing shows round its edge.
+ *
+ * hns896: Cornsmut: a shadow under the Pokemon, as in a battle. The screen
+ * is its own picture (the light green and an oval in the middle green, on
+ * the ground under the sprite's lowest pixel, 70% of the sprite's width -
+ * a wide Pokemon like Quilava gets a wide one) that stays still; the
+ * Pokemon, its background now clear, bobs over it.
+ */
+uint8_t CtrPokedex_CaughtMonPicture(uint8_t pixels[64 * 64], uint16_t colours[16], uint8_t *dark, uint16_t *species); /* bool8 */
+#define DEX_MON_SIZE 128
+#define DEX_MON_X ((DEX_DISPLAY_W - DEX_MON_SIZE) / 2)
+#define DEX_MON_Y ((DEX_DISPLAY_H - DEX_MON_SIZE) / 2)
+#define DEX_BOB_PIXELS 2.0f
+#define DEX_BOB_FRAMES 90
+
+#define DEX_STAGE_BYTES (16 * 1024)
+#define DEX_UPLOAD_PER_FRAME (256 * 1024)
+#define DEX_TILES_MAX 7
+
+typedef struct
+{
+    C3D_Tex tex;
+    uint16_t *pixels;           /* the texture's contents, tiled, in heap */
+    unsigned x, y, w, h;        /* the part of the picture it holds */
+    unsigned tw, th;            /* the texture's size */
+    GPU_TEXCOLOR format;        /* RGB565, or RGBA5551 for the Pokemon (clear round it) */
+    bool made;
+} DexTile;
+
+static DexTile sDexTiles[DEX_TILES_MAX];
+static unsigned sDexTileCount;   /* the frame, then the Pokemon */
+static bool sDexFrameReady, sDexFrameShown;
+static uint32_t sDexFrameFailedAt;
+static size_t sDexUploaded, sDexTotalBytes, sDexMonFrom;
+static uint32_t sDexFrameGeneration;
+static uint8_t sDexMonPixels[64 * 64];
+static uint16_t sDexMonColours[16];
+static bool sDexMonDrawn;
+
+/* Cornsmut's Game Boy greens, darkest first (#081820 #346856 #88C070 #E0F8D0). */
+static const uint16_t sDexGreens[4] = {0x08C4, 0x334A, 0x8E0E, 0xE7DA};
+
+#define DEX_FRAME_TILES 1
+static DexTile *DexScreenTile(void) { return &sDexTiles[DEX_FRAME_TILES]; }
+static DexTile *DexMonTile(void) { return &sDexTiles[DEX_FRAME_TILES + 1]; }
+/* RGB565 to RGBA5551, opaque. */
+static uint16_t Dex5551(uint16_t c) { return (uint16_t)((c & 0xFFC0) | ((c & 0x1F) << 1) | 1); }
+
+static void DexMonPaint(void)
+{
+    uint16_t *data = DexMonTile()->pixels;
+    float y[16], lo = 2, hi = -1;
+    uint8_t shade[16];
+    bool used[16] = {false};
+
+    for (unsigned i = 0; i < 64 * 64; ++i)
+        used[sDexMonPixels[i]] = true;
+    for (unsigned i = 1; i < 16; ++i)
+    {
+        uint16_t c = sDexMonColours[i];
+
+        y[i] = (0.299f * (c & 31) + 0.587f * ((c >> 5) & 31) + 0.114f * ((c >> 10) & 31)) / 31.0f;
+        if (used[i])
+        {
+            if (y[i] < lo) lo = y[i];
+            if (y[i] > hi) hi = y[i];
+        }
+    }
+    /* Light among the sprite's own colours: its outline the darkest green,
+     * only its brightest spots the background's. */
+    for (unsigned i = 1; i < 16; ++i)
+    {
+        float t = hi > lo ? (y[i] - lo) / (hi - lo) : 0.5f;
+
+        shade[i] = t < 0.25f ? 0 : t < 0.55f ? 1 : t < 0.85f ? 2 : 3;
+    }
+    for (unsigned py = 0; py < DEX_MON_SIZE; ++py)
+        for (unsigned px = 0; px < DEX_MON_SIZE; ++px)
+        {
+            int c = sDexMonPixels[(py / 2) * 64 + px / 2];
+
+            data[CtrVideo_Texel(px, py, DEX_MON_SIZE)] = c ? Dex5551(sDexGreens[shade[c]]) : 0;
+        }
+    /* The screen: the light green, and the shadow on the ground under the
+     * sprite's lowest pixel, centred on its width. */
+    {
+        uint16_t *screen = DexScreenTile()->pixels;
+        int left = 64, right = -1, bottom = -1;
+
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x)
+                if (sDexMonPixels[y * 64 + x])
+                {
+                    if (x < left) left = x;
+                    if (x > right) right = x;
+                    if (y > bottom) bottom = y;
+                }
+        for (unsigned i = 0; i < 256 * 256; ++i)
+            screen[i] = sDexGreens[3];
+        if (bottom >= 0)
+        {
+            int w = (right - left + 1) * 2 * 7 / 10, h;
+            int cx = DEX_MON_X + (left + right + 1), cy = DEX_MON_Y + bottom * 2 + 2;
+
+            if (w < 40) w = 40;
+            h = w >= 80 ? 10 : 8;
+            for (int yy = -h / 2; yy < h / 2; ++yy)
+                for (int xx = -w / 2; xx < w / 2; ++xx)
+                {
+                    float ex = (float)xx / (w / 2.0f), ey = (yy + 0.5f) / (h / 2.0f);
+                    int sx = cx + xx, sy = cy + yy;
+
+                    if (ex * ex + ey * ey <= 1.0f && sx >= 0 && sy >= 0 && sx < DEX_DISPLAY_W && sy < DEX_DISPLAY_H)
+                        screen[CtrVideo_Texel(sx, sy, 256)] = sDexGreens[2];
+                }
+        }
+    }
+}
+
+/* The frame's tiles from the picture (through VIVID); past the picture's
+ * part, its last row and column again, so smoothing takes no black in. */
+static void DexFrameFill(void)
+{
+    const uint16_t *picture = sDexFrame;
+    unsigned width = DEX_FRAME_W;
+
+    for (unsigned i = 0; i < DEX_FRAME_TILES; ++i)
+    {
+        DexTile *t = &sDexTiles[i];
+
+        for (unsigned y = 0; y < t->th; ++y)
+            for (unsigned x = 0; x < t->tw; ++x)
+            {
+                unsigned sx = t->x + (x < t->w ? x : t->w - 1), sy = t->y + (y < t->h ? y : t->h - 1);
+
+                t->pixels[CtrVideo_Texel(x, y, t->tw)] = CtrVideo_Vivid565(picture[sy * width + sx]);
+            }
+    }
+}
+
+static void DexFrameRelease(void)
+{
+    for (unsigned i = 0; i < sDexTileCount; ++i)
+        if (sDexTiles[i].made)
+        {
+            C3D_TexDelete(&sDexTiles[i].tex);
+            sDexTiles[i].made = false;
+        }
+    sDexFrameReady = false;
+}
+
+static void DexTileSet(unsigned i, unsigned x, unsigned y, unsigned w, unsigned h, unsigned tw, unsigned th)
+{
+    DexTile *t = &sDexTiles[i];
+
+    if (t->pixels && (t->tw != tw || t->th != th))
+    {
+        free(t->pixels);
+        t->pixels = NULL;
+    }
+    t->x = x; t->y = y; t->w = w; t->h = h; t->tw = tw; t->th = th;
+}
+
+/* The frame (200x120 in a 256x128 texture), then the Game Boy screen. */
+static void DexLayout(void)
+{
+    DexTileSet(0, 0, 0, DEX_FRAME_W, DEX_FRAME_H, 256, 128);
+    DexTileSet(DEX_FRAME_TILES, 0, 0, DEX_DISPLAY_W, DEX_DISPLAY_H, 256, 256);
+    DexTileSet(DEX_FRAME_TILES + 1, 0, 0, DEX_MON_SIZE, DEX_MON_SIZE, DEX_MON_SIZE, DEX_MON_SIZE);
+    for (unsigned i = 0; i < DEX_FRAME_TILES + 2; ++i)
+        sDexTiles[i].format = i == DEX_FRAME_TILES + 1 ? GPU_RGBA5551 : GPU_RGB565;
+    sDexTileCount = DEX_FRAME_TILES + 2;
+}
+
+/*
+ * hns903: the Old 3DS XL showed the display and the Pokemon but not the frame
+ * round them (tile 0), where Azahar shows all three. VRAM is two banks of
+ * 3 MiB, and a texture lying across the line between them is suspected of not
+ * reaching the GPU whole on real hardware: one that does is made again
+ * elsewhere. Each tile is also read back from VRAM once it is all there, and
+ * the log says whether it matches.
+ */
+static unsigned sDexChecked;
+#define DEX_VRAM_BANK_LINE ((uintptr_t)OS_VRAM_VADDR + 0x300000u)
+
+static bool DexAcrossBanks(const C3D_Tex *tex, size_t bytes)
+{
+    uintptr_t a = (uintptr_t)tex->data;
+
+    return a < DEX_VRAM_BANK_LINE && a + bytes > DEX_VRAM_BANK_LINE;
+}
+
+static bool DexTexInit(DexTile *t)
+{
+    size_t bytes = (size_t)t->tw * t->th * sizeof(uint16_t);
+    C3D_Tex across;
+
+    if (!C3D_TexInitVRAM(&t->tex, t->tw, t->th, t->format))
+        return false;
+    if (!DexAcrossBanks(&t->tex, bytes))
+        return true;
+    /* Kept while another is made, so the new one lands elsewhere. */
+    across = t->tex;
+    if (!C3D_TexInitVRAM(&t->tex, t->tw, t->th, t->format))
+    {
+        t->tex = across;
+        CtrLog_Write(CTR_LOG_VIDEO, "dex frame: a %ux%u tile lies across the VRAM banks at %p, no room to move it",
+                     t->tw, t->th, t->tex.data);
+        return true;
+    }
+    CtrLog_Write(CTR_LOG_VIDEO, "dex frame: a %ux%u tile lay across the VRAM banks at %p; moved to %p",
+                 t->tw, t->th, across.data, t->tex.data);
+    C3D_TexDelete(&across);
+    return true;
+}
+
+static void DexCheckTile(unsigned i)
+{
+    const DexTile *t = &sDexTiles[i];
+    size_t bytes = (size_t)t->tw * t->th * sizeof(uint16_t);
+    const uint8_t *vram = (const uint8_t *)t->tex.data, *heap = (const uint8_t *)t->pixels;
+    size_t at = 0;
+
+    while (at < bytes && vram[at] == heap[at])
+        ++at;
+    CtrLog_Write(CTR_LOG_VIDEO, "dex frame: tile %u (%ux%u) in VRAM at %p-%p%s: %s", i, t->tw, t->th,
+                 t->tex.data, (const void *)(vram + bytes), DexAcrossBanks(&t->tex, bytes) ? " (across the banks)" : "",
+                 at == bytes ? "matches" : "differs");
+    if (at < bytes)
+        CtrLog_Write(CTR_LOG_VIDEO, "dex frame: tile %u first differs at byte %u of %u (VRAM %02x, picture %02x)",
+                     i, (unsigned)at, (unsigned)bytes, vram[at], heap[at]);
+}
+
+static bool DexMake(void)
+{
+    sDexTotalBytes = 0;
+    sDexChecked = 0;
+    for (unsigned i = 0; i < sDexTileCount; ++i)
+    {
+        DexTile *t = &sDexTiles[i];
+        bool frame = i < DEX_FRAME_TILES;
+
+        if (!t->pixels)
+            t->pixels = calloc((size_t)t->tw * t->th, sizeof(uint16_t));
+        if (!t->pixels || !(t->made = DexTexInit(t)))
+        {
+            DexFrameRelease();
+            return false;
+        }
+        (void)frame;
+        C3D_TexSetFilter(&t->tex, GPU_NEAREST, GPU_NEAREST);
+        C3D_TexSetWrap(&t->tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+        sDexTotalBytes += (size_t)t->tw * t->th * sizeof(uint16_t);
+    }
+    /* The screen and the Pokemon, sent again for a new picture. */
+    sDexMonFrom = sDexTotalBytes - (256 * 256 + DEX_MON_SIZE * DEX_MON_SIZE) * sizeof(uint16_t);
+    sDexFrameReady = true;
+    sDexUploaded = 0;
+    sDexFrameGeneration = gCtrVividGeneration;
+    DexFrameFill();
+    /* The Game Boy screen blank (lightest green) until the picture comes. */
+    for (unsigned i = 0; i < 256 * 256; ++i)
+        DexScreenTile()->pixels[i] = sDexGreens[3];
+    memset(DexMonTile()->pixels, 0, DEX_MON_SIZE * DEX_MON_SIZE * sizeof(uint16_t));
+    return true;
+}
+
+static bool DexFrameMake(void)
+{
+    DexLayout();
+    return DexMake();
+}
+
+/*
+ * hns904: on the Old 3DS XL the copies came out wrong (hns903's read-back:
+ * the frame and the display tiles held other data; the Pokemon, sent last,
+ * was right, and showed twice). The GPU runs its queue ahead of the frame
+ * here (GpuStartEarly), so a texture copy asked for mid-frame is only queued:
+ * reusing or freeing its staging block at once let later chunks overwrite the
+ * earlier ones before they were copied. Azahar copies at once and hid it.
+ * Now each chunk has its own place in a staging block that is kept until the
+ * next frame, when the GPU has finished with it; the read-back is done then.
+ */
+#define DEX_STAGE_CHUNKS 4
+static uint8_t *sDexStage;
+static unsigned long sDexStageFrame;
+static unsigned sDexCheckDue;
+
+static void DexStageDone(void)
+{
+    if (sDexStage)
+    {
+        linearFree(sDexStage);
+        sDexStage = NULL;
+    }
+    for (unsigned i = 0; i < sDexTileCount; ++i)
+        if (sDexCheckDue & (1u << i))
+            DexCheckTile(i);
+    sDexCheckDue = 0;
+}
+
+/* Up to DEX_STAGE_CHUNKS more chunks of the tiles towards VRAM, in order;
+ * false if no staging block. */
+static bool DexUploadSome(size_t budget)
+{
+    unsigned used = 0;
+
+    (void)budget;
+    /* Last frame's copies have run: its block can go. */
+    DexStageDone();
+    if (sDexUploaded >= sDexTotalBytes)
+        return true;
+    sDexStage = linearAlloc(DEX_STAGE_BYTES * DEX_STAGE_CHUNKS);
+    sDexStageFrame = sStats.frames;
+    if (!sDexStage)
+        return false;
+    while (used < DEX_STAGE_CHUNKS && sDexUploaded < sDexTotalBytes)
+    {
+        size_t at = sDexUploaded, start = 0;
+        unsigned i = 0;
+
+        for (; i < sDexTileCount; ++i)
+        {
+            size_t bytes = (size_t)sDexTiles[i].tw * sDexTiles[i].th * sizeof(uint16_t);
+
+            if (at < start + bytes)
+                break;
+            start += bytes;
+        }
+        {
+            size_t in = at - start, bytes = (size_t)sDexTiles[i].tw * sDexTiles[i].th * sizeof(uint16_t);
+            size_t chunk = bytes - in < DEX_STAGE_BYTES ? bytes - in : DEX_STAGE_BYTES;
+            uint8_t *stage = sDexStage + (size_t)used * DEX_STAGE_BYTES;
+
+            memcpy(stage, (const uint8_t *)sDexTiles[i].pixels + in, chunk);
+            GSPGPU_FlushDataCache(stage, chunk);
+            C3D_SyncTextureCopy((u32 *)stage, 0, (u32 *)((uint8_t *)sDexTiles[i].tex.data + in), 0, chunk, 8);
+            sDexUploaded += chunk;
+            ++used;
+            /* Read back next frame, once the copy has surely run. */
+            if (in + chunk == bytes && !(sDexChecked & (1u << i)))
+            {
+                sDexChecked |= 1u << i;
+                sDexCheckDue |= 1u << i;
+            }
+        }
+    }
+    return true;
+}
+
+static void DexFrameDraw(C3D_RenderTarget *target)
+{
+    uint8_t pixels[64 * 64];
+    uint16_t colours[16], species = 0;
+    uint8_t dark = 16;
+    bool mon = CtrPokedex_CaughtMonPicture(pixels, colours, &dark, &species);
+
+    if (!sDexFrameReady && (!sDexFrameFailedAt || sStats.frames - sDexFrameFailedAt >= 30))
+    {
+        if (!DexFrameMake())
+        {
+            if (!sDexFrameFailedAt)
+                CtrLog_Write(CTR_LOG_VIDEO, "dex frame: no memory for it (VRAM free %lu); trying again",
+                             (unsigned long)vramSpaceFree());
+            sDexFrameFailedAt = sStats.frames ? sStats.frames : 1;
+        }
+        else
+            sDexFrameFailedAt = 0;
+    }
+    if (!sDexFrameReady)
+        return;
+    if (!sDexFrameShown)
+    {
+        sDexFrameShown = true;
+        sDexMonDrawn = false;
+        CtrLog_Write(CTR_LOG_VIDEO, "dex frame: shown on the top screen round the caught Pokemon's page (pixel art, 200x120 at 2x)");
+    }
+    if (sDexFrameGeneration != gCtrVividGeneration)
+    {
+        DexFrameFill();
+        sDexFrameGeneration = gCtrVividGeneration;
+        sDexUploaded = 0;
+    }
+    if (mon && (!sDexMonDrawn || memcmp(pixels, sDexMonPixels, sizeof(pixels)) != 0
+                || memcmp(colours, sDexMonColours, sizeof(colours)) != 0))
+    {
+        memcpy(sDexMonPixels, pixels, sizeof(pixels));
+        memcpy(sDexMonColours, colours, sizeof(colours));
+        if (!sDexMonDrawn)
+            CtrLog_Write(CTR_LOG_VIDEO, "dex frame: species %u's battle sprite in the display, Game Boy greens, bobbing over its shadow", (unsigned)species);
+        DexMonPaint();
+        sDexMonDrawn = true;
+        if (sDexUploaded > sDexMonFrom)
+            sDexUploaded = sDexMonFrom;
+    }
+    if (!DexUploadSome(DEX_UPLOAD_PER_FRAME) && sDexUploaded < sDexTotalBytes)
+    {
+        static bool said;
+
+        if (!said)
+            CtrLog_Write(CTR_LOG_VIDEO, "dex frame: no linear memory to copy it to VRAM; next frame");
+        said = true;
+    }
+    BlendForget();
+    ColourClear(target, C2D_Color32(0, 0, 0, 255));
+    SceneOn(target);
+    C2D_ViewReset();
+    C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+    /* Black until all of it is in VRAM (the page is still black then). */
+    if (sDexUploaded >= sDexTotalBytes && (mon || sDexMonDrawn))
+    {
+        const float scale = 2.0f;
+        const DexTile *f = &sDexTiles[0], *sc = DexScreenTile(), *m = DexMonTile();
+        const Tex3DS_SubTexture framePart = {(u16)f->w, (u16)f->h, 0, 1, (float)f->w / f->tw, 1 - (float)f->h / f->th};
+        const Tex3DS_SubTexture screenPart = {DEX_DISPLAY_W, DEX_DISPLAY_H, 0, 1, DEX_DISPLAY_W / 256.0f,
+                                              1 - DEX_DISPLAY_H / 256.0f};
+        const Tex3DS_SubTexture monPart = {DEX_MON_SIZE, DEX_MON_SIZE, 0, 1, 1, 0};
+        float bob = DEX_BOB_PIXELS * sinf((float)(sStats.frames % DEX_BOB_FRAMES) * 6.2831853f / DEX_BOB_FRAMES);
+        C2D_ImageTint tint;
+
+        C2D_PlainImageTint(&tint, C2D_Color32(0, 0, 0, 255), (dark > 16 ? 16 : dark) / 16.0f);
+        Blend(5, false, false);
+        C2D_DrawImageAt((C2D_Image){(C3D_Tex *)&f->tex, &framePart}, 0, 0, 0, &tint, scale, scale);
+        C2D_DrawImageAt((C2D_Image){(C3D_Tex *)&sc->tex, &screenPart}, DEX_DISPLAY_X, DEX_DISPLAY_Y, 0, &tint, 1, 1);
+        /* The Pokemon over its shadow: its clear pixels show the screen. */
+        C2D_Flush();
+        BlendForget();
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ZERO);
+        C2D_DrawImageAt((C2D_Image){(C3D_Tex *)&m->tex, &monPart}, DEX_DISPLAY_X + DEX_MON_X,
+                        DEX_DISPLAY_Y + DEX_MON_Y + (int)roundf(bob), 0, &tint, 1, 1);
+    }
+    C2D_Flush();
+    BlendForget();
+}
+
+static void DexFrameGone(void)
+{
+    /* hns904: a staging block from an earlier frame is done with. */
+    if (sDexStage && sStats.frames != sDexStageFrame)
+    {
+        linearFree(sDexStage);
+        sDexStage = NULL;
+        sDexCheckDue = 0;
+    }
+    if (!sDexFrameShown && !sDexFrameReady)
+        return;
+    /* Its VRAM given back until the next catch. */
+    DexFrameRelease();
+    sDexFrameFailedAt = 0;
+    if (!sDexFrameShown)
+        return;
+    sDexFrameShown = false;
+    sDexMonDrawn = false;
+    CtrLog_Write(CTR_LOG_VIDEO, "dex frame: gone from the top screen");
+}
+
+/*
+ * hns873: the roulette tables (CTR_CENTRED_ROULETTE). hns918: the top screen
+ * shows the wheel alone (the game's text box and grid layers left out,
+ * RenderEye; its table's sprites hidden, roulette.c CB2_Roulette).
+ *
+ * hns926 (Cornsmut, Fable): the top screen as the GBA's, everything on the
+ * wheel at 1.5x about its centre, at (200, 120):
+ * - the table green (82, 156, 49), the game's RGB(10, 19, 6), edge to edge,
+ *   with a 3-pixel border (dark, brass, dark);
+ * - the game's wheel centre at 1.5x, under the wheel, turning with it;
+ * - Cornsmut's wheel (Gemini, 3ds_roulette_art.h, 228 px across, its rings
+ *   at the game's wheel's), turned by the game's wheel angle;
+ * - each wheel slot's colour flash (and the outer edge's), which the game
+ *   does by changing wheel palette colours its BG wheel uses: how far each
+ *   colour is from its own is read (roulette.c CtrRoulette_Top) and the slot
+ *   lit by that much in white over the new wheel;
+ * - the game's Pokemon icons at their own size, 72 px out at the game's
+ *   angles;
+ * - the game's picture (its balls, Shroomish, Taillow, their shadows) at
+ *   1.5x, its backdrop clear;
+ * - a ball's drop-in for its first 10 frames, drawn here (display only);
+ * - the game's credit box at the top left and ball counter at the top right.
+ * The wheel and the green darken with the game's fades; the game's pieces
+ * come with them already (its faded palette).
+ */
+static C3D_Tex sRouletteWheelTex, sRoulettePiecesTex, sRouletteBallTex;
+/* hns928 (Cornsmut, Fable): each ball's rolling, display only: its last
+ * place on the screen, the direction column it shows (16, 22.5 degrees
+ * each, clockwise from up) and the distance it has rolled. */
+static struct
+{
+    bool known;
+    float x, y, rolled, ax, ay;
+    int column;
+} sRouletteRoll[6];
+static bool sRouletteReady, sRouletteFailed;
+static CtrRouletteTop sRouletteTop;
+static float sRouletteCy = 120; /* hns929: the wheel's centre's y, with the game's shake */
+
+#define ROULETTE_WHEEL_X 200
+#define ROULETTE_WHEEL_Y 120
+#define ROULETTE_SCALE 1.5f
+#define ROULETTE_RADIUS 114.0f
+#define ROULETTE_ICON_R 72.0f
+/* The pieces texture (256 x 128): the centre at 0, 0; the 12 icons from
+ * 64, 0 (8 a row); the ball at 192, 0; the shadow at 208, 0; the credit box
+ * and ball counter (the game's 64 x 40) at 0, 64. */
+#define RP_ICON_X(i) (64 + ((i) % 8) * 16)
+#define RP_ICON_Y(i) (((i) / 8) * 16)
+
+bool CtrRoulette_WheelOnly(void)
+{
+    return sCentred && !sStageZoomed && !sGbaPicture && sCentredScreen == CTR_CENTRED_ROULETTE;
+}
+
+static inline uint16_t RouletteTexel(uint16_t c565, bool clear)
+{
+    uint16_t v = CtrVideo_Vivid565(c565);
+
+    return (uint16_t)((v & 0xFFC0) | ((v & 31) << 1) | (clear ? 0 : 1));
+}
+
+static void RoulettePut(const uint16_t *src, int w, int h, int tx, int ty)
+{
+    uint16_t *data = sRoulettePiecesTex.data;
+
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+        {
+            uint16_t c = src[y * w + x];
+
+            data[CtrVideo_Texel(tx + x, ty + y, 256)] = c == 0x0001 ? 0 : RouletteTexel(c, false);
+        }
+}
+
+static Tex3DS_SubTexture RouletteSub(int x, int y, int w, int h, int texW, int texH)
+{
+    return (Tex3DS_SubTexture){(u16)w, (u16)h, x / (float)texW, 1 - y / (float)texH, (x + w) / (float)texW,
+                               1 - (y + h) / (float)texH};
+}
+
+static uint32_t RouletteDim(uint8_t r, uint8_t g, uint8_t b, float dark, uint8_t a)
+{
+    float k = 1.0f - dark;
+
+    return C2D_Color32((u8)(r * k), (u8)(g * k), (u8)(b * k), a);
+}
+
+/* A ring's piece, r0 to r1 (screen px) from the wheel's centre, from angle
+ * a0 to a1 (radians, clockwise from 12 o'clock), in one colour. */
+static void RouletteArc(float r0, float r1, float a0, float a1, uint32_t colour)
+{
+    /* hns931: about 7.5 degrees a step. With 4 steps whatever the span, the
+     * outer edge's ring (a whole turn) was drawn as a square: the white
+     * diamond, "the line turns into an X" (Cornsmut's video). */
+    int steps = (int)(fabsf(a1 - a0) / 0.1309f) + 1;
+
+    for (int i = 0; i < steps; ++i)
+    {
+        float b0 = a0 + (a1 - a0) * i / steps, b1 = a0 + (a1 - a0) * (i + 1) / steps;
+        float s0 = sinf(b0), c0 = cosf(b0), s1 = sinf(b1), c1 = cosf(b1);
+        float x00 = ROULETTE_WHEEL_X + r0 * s0, y00 = sRouletteCy - r0 * c0;
+        float x01 = ROULETTE_WHEEL_X + r1 * s0, y01 = sRouletteCy - r1 * c0;
+        float x10 = ROULETTE_WHEEL_X + r0 * s1, y10 = sRouletteCy - r0 * c1;
+        float x11 = ROULETTE_WHEEL_X + r1 * s1, y11 = sRouletteCy - r1 * c1;
+
+        C2D_DrawTriangle(x00, y00, colour, x01, y01, colour, x11, y11, colour, 0);
+        C2D_DrawTriangle(x00, y00, colour, x11, y11, colour, x10, y10, colour, 0);
+    }
+}
+
+/* hns928: every ball, from Cornsmut's silver ball (see below). */
+static void RouletteDrawBalls(const CtrRouletteTop *top, const C2D_ImageTint *plain)
+{
+    /* hns928 (Cornsmut, Fable): every ball from his silver ball's cells, 1:1,
+     * at the game's place x 1.5. The column is the direction it moved on the
+     * screen since the last frame (the wheel's carrying included), nearest of
+     * 16, kept while it does not move, and held unless the direction is 3
+     * degrees past the boundary (no flicker on a boundary). The step counts
+     * the distance rolled, 8 steps a half turn of a 20 px ball (31.4 px);
+     * plain (7) while it is not rolling on its own (in the air of its
+     * drop-in, landed, carried by Shroomish or Taillow). */
+    for (int i = 0; i < 6; ++i)
+    {
+        const CtrRouletteBall *b = &top->balls[i];
+        float bx, by;
+        int step;
+        Tex3DS_SubTexture cell;
+
+        if (!b->shown)
+        {
+            sRouletteRoll[i].known = false;
+            continue;
+        }
+        bx = ROULETTE_WHEEL_X + b->x * ROULETTE_SCALE;
+        by = ROULETTE_WHEEL_Y + b->y * ROULETTE_SCALE;
+        if (!sRouletteRoll[i].known)
+        {
+            sRouletteRoll[i].known = true;
+            sRouletteRoll[i].rolled = 0;
+            sRouletteRoll[i].column = 0;
+            sRouletteRoll[i].ax = bx;
+            sRouletteRoll[i].ay = by;
+        }
+        else
+        {
+            float dx = bx - sRouletteRoll[i].x, dy = by - sRouletteRoll[i].y, d = sqrtf(dx * dx + dy * dy);
+            /* hns932: the direction is taken over the last 4 px the ball went,
+             * not over one frame. Slowing down at the end, the game's ball
+             * moves a pixel across one frame and a pixel down the next, so the
+             * one-frame direction swung up to 90 degrees each frame and the
+             * line flipped between two cells: the two lines, the "X"
+             * (Cornsmut's video, near the end). */
+            float ex = bx - sRouletteRoll[i].ax, ey = by - sRouletteRoll[i].ay;
+
+            if (d > 0.01f)
+            {
+                if (b->rolling && b->dropFrame == 0xFF)
+                    sRouletteRoll[i].rolled += d;
+            }
+            if (ex * ex + ey * ey >= 16)
+            {
+                float deg = atan2f(ex, -ey) * 57.29578f, centre;
+
+                sRouletteRoll[i].ax = bx;
+                sRouletteRoll[i].ay = by;
+
+                if (deg < 0)
+                    deg += 360;
+                centre = sRouletteRoll[i].column * 22.5f;
+                {
+                    float off = deg - centre;
+
+                    while (off > 180) off -= 360;
+                    while (off < -180) off += 360;
+                    if (off > 11.25f + 3 || off < -11.25f - 3)
+                        sRouletteRoll[i].column = ((int)(deg / 22.5f + 0.5f)) & 15;
+                }
+            }
+        }
+        sRouletteRoll[i].x = bx;
+        sRouletteRoll[i].y = by;
+        step = b->rolling && b->dropFrame == 0xFF ? ((int)(sRouletteRoll[i].rolled * 8 / 31.4f)) & 7 : 7;
+        cell = RouletteSub(sRouletteRoll[i].column * 24, step * 24, 24, 24, 512, 256);
+        if (b->dropFrame != 0xFF)
+        {
+            /* The drop-in: the ball tossed onto the rim from above. u runs
+             * 0 to 1 over its 10 frames; size 2x to 1x easing out, height
+             * 12 px to 0 easing in, the game's ball shadow (at the ball's
+             * true place) faint to full. */
+            const Tex3DS_SubTexture shadow = RouletteSub(208, 0, 16, 8, 256, 128);
+            float u = b->dropFrame / (float)(10 - 1), size = 1 + (1 - u) * (1 - u), lift = 12 * (1 - u * u);
+            C2D_ImageTint shade;
+
+            C2D_PlainImageTint(&shade, C2D_Color32(0, 0, 0, (u8)(255 * (0.15f + 0.45f * u))), 1);
+            C2D_DrawImageAt((C2D_Image){&sRoulettePiecesTex, &shadow}, bx - 8 * ROULETTE_SCALE,
+                            by - 2 * ROULETTE_SCALE, 0, &shade, ROULETTE_SCALE, ROULETTE_SCALE);
+            C2D_DrawImageAt((C2D_Image){&sRouletteBallTex, &cell}, bx - 12 * size, by - lift - 12 * size, 0, plain,
+                            size, size);
+        }
+        else
+            C2D_DrawImageAt((C2D_Image){&sRouletteBallTex, &cell}, (int)(bx - 12), (int)(by - 12), 0, plain, 1, 1);
+    }
+}
+
+static void RouletteFrameDraw(void)
+{
+    const Tex3DS_SubTexture picture = {240, 160, CTR_STAGE_X / 512.0f, 1 - CTR_STAGE_Y / 256.0f,
+                                       (CTR_STAGE_X + 240) / 512.0f, 1 - (CTR_STAGE_Y + 160) / 256.0f};
+    CtrRouletteTop *top = &sRouletteTop;
+    CtrRouletteView view;
+    C2D_ImageTint tint, plain;
+    float dark = 0, angle;
+    bool have;
+
+    C2D_ViewReset();
+    if (!sRouletteReady && !sRouletteFailed)
+    {
+        if (!C3D_TexInit(&sRouletteWheelTex, 256, 256, GPU_RGBA5551)
+         || !C3D_TexInit(&sRoulettePiecesTex, 256, 128, GPU_RGBA5551)
+         || !C3D_TexInit(&sRouletteBallTex, 512, 256, GPU_RGBA5551))
+        {
+            sRouletteFailed = true;
+            CtrLog_Write(CTR_LOG_VIDEO, "roulette: no memory for the wheel; the game's picture alone");
+        }
+        else
+        {
+            C3D_TexSetFilter(&sRouletteWheelTex, GPU_NEAREST, GPU_NEAREST);
+            C3D_TexSetFilter(&sRoulettePiecesTex, GPU_NEAREST, GPU_NEAREST);
+            C3D_TexSetFilter(&sRouletteBallTex, GPU_NEAREST, GPU_NEAREST);
+            memset(sRoulettePiecesTex.data, 0, 256 * 128 * sizeof(uint16_t));
+            sRouletteReady = true;
+            sRouletteWheelGeneration = gCtrVividGeneration - 1;
+            CtrLog_Write(CTR_LOG_VIDEO, "roulette: top screen as the GBA's: Cornsmut's wheel %dx%d (%.0f px across) at "
+                         "(%d, %d), the game's pieces at %.1fx", ROULETTE_WHEEL_D, ROULETTE_WHEEL_D,
+                         2 * ROULETTE_RADIUS, ROULETTE_WHEEL_X, ROULETTE_WHEEL_Y, ROULETTE_SCALE);
+        }
+    }
+    if (sRouletteReady && sRouletteWheelGeneration != gCtrVividGeneration)
+    {
+        uint16_t *data = sRouletteWheelTex.data;
+
+        for (unsigned y = 0; y < ROULETTE_WHEEL_D; ++y)
+            for (unsigned x = 0; x < ROULETTE_WHEEL_D; ++x)
+            {
+                uint16_t c = sRouletteWheel[y * ROULETTE_WHEEL_D + x];
+
+                data[CtrVideo_Texel(x, y, 256)] = c == 0x0001 ? 0 : RouletteTexel(c, false);
+            }
+        C3D_TexFlush(&sRouletteWheelTex);
+        data = sRouletteBallTex.data;
+        for (unsigned y = 0; y < ROULETTE_BALLS_H; ++y)
+            for (unsigned x = 0; x < ROULETTE_BALLS_W; ++x)
+            {
+                uint16_t c = sRouletteBalls[y * ROULETTE_BALLS_W + x];
+
+                data[CtrVideo_Texel(x, y, 512)] = c == 0x0001 ? 0 : RouletteTexel(c, false);
+            }
+        C3D_TexFlush(&sRouletteBallTex);
+        sRouletteWheelGeneration = gCtrVividGeneration;
+    }
+    have = sRouletteReady && CtrRoulette_Top(top);
+    /* hns934 (Cornsmut, Fable): no wheel without the game's pieces (the game
+     * gone, its fade level reset): black. It flashed back bright for 3
+     * frames after the fade out reached black. */
+    if (!have || sRouletteExit >= 2)
+    {
+        C2D_DrawRectSolid(0, 0, 0, 400, 240, C2D_Color32(0, 0, 0, 255));
+        return;
+    }
+    if (have)
+    {
+        if (top->centreReady)
+            RoulettePut(top->centre, 64, 64, 0, 0);
+        for (int i = 0; i < 12; ++i)
+            if (top->iconShown[i])
+                RoulettePut(top->icon[i], 16, 16, RP_ICON_X(i), RP_ICON_Y(i));
+        {
+            uint16_t *data = sRoulettePiecesTex.data;
+
+            for (int y = 0; y < 8; ++y)
+                for (int x = 0; x < 16; ++x)
+                    data[CtrVideo_Texel(208 + x, y, 256)] = top->shadow[y * 16 + x] ? 1 : 0;
+        }
+        RoulettePut(top->hud, CTR_ROULETTE_HUD_W, CTR_ROULETTE_HUD_H, 0, 64);
+        C3D_TexFlush(&sRoulettePiecesTex);
+    }
+    if (CtrRoulette_View(&view) && view.fade)
+        dark = (view.fade > 16 ? 16 : view.fade) / 16.0f;
+    angle = CtrRoulette_WheelAngle() * 3.14159265f / 180.0f;
+    /* hns929 (Fable): the game's screen shake moves everything on the wheel
+     * (the wheel, its centre, icons and flash), as it moves the balls and
+     * Shroomish in its picture. */
+    sRouletteCy = ROULETTE_WHEEL_Y + (have ? top->shakeY * ROULETTE_SCALE : 0);
+    C2D_PlainImageTint(&tint, C2D_Color32(0, 0, 0, 255), dark);
+    /* hns934 (Cornsmut, Fable): every piece at the fade's level (the centre,
+     * icons, balls, credit box and counter stayed bright as the rest went). */
+    C2D_PlainImageTint(&plain, C2D_Color32(0, 0, 0, 255), dark);
+
+    /* The table green and its border. */
+    C2D_DrawRectSolid(0, 0, 0, 400, 240, RouletteDim(52, 30, 18, dark, 255));
+    C2D_DrawRectSolid(1, 1, 0, 398, 238, RouletteDim(233, 195, 121, dark, 255));
+    C2D_DrawRectSolid(2, 2, 0, 396, 236, RouletteDim(52, 30, 18, dark, 255));
+    C2D_DrawRectSolid(3, 3, 0, 394, 234, RouletteDim(82, 156, 49, dark, 255));
+    Blend(5, false, false);
+    if (sRouletteReady)
+    {
+        const Tex3DS_SubTexture disc = RouletteSub(0, 0, ROULETTE_WHEEL_D, ROULETTE_WHEEL_D, 256, 256);
+
+        if (have && top->centreReady)
+        {
+            const Tex3DS_SubTexture centre = RouletteSub(0, 0, 64, 64, 256, 128);
+
+            C2D_DrawImageAtRotated((C2D_Image){&sRoulettePiecesTex, &centre}, ROULETTE_WHEEL_X, sRouletteCy, 0, angle,
+                                   &plain, ROULETTE_SCALE, ROULETTE_SCALE);
+        }
+        C2D_DrawImageAtRotated((C2D_Image){&sRouletteWheelTex, &disc}, ROULETTE_WHEEL_X, sRouletteCy, 0, angle,
+                               &tint, 1, 1);
+        if (have)
+        {
+            /* The slots' flash: slot k is k x 30 degrees clockwise from 12
+             * o'clock on the unturned wheel, its colour from 49% to 84% of
+             * the radius; the outer edge, the track and rim (84% to 100%). */
+            for (int k = 0; k < 12; ++k)
+                if (top->flash[k])
+                    RouletteArc(0.49f * ROULETTE_RADIUS, 0.84f * ROULETTE_RADIUS,
+                                angle + k * 0.5235988f, angle + (k + 1) * 0.5235988f,
+                                C2D_Color32(255, 255, 255, (u8)(top->flash[k] * 3 / 5 * (1 - dark))));
+            if (top->flash[12])
+                RouletteArc(0.84f * ROULETTE_RADIUS, ROULETTE_RADIUS, 0, 6.2831853f,
+                            C2D_Color32(255, 255, 255, (u8)(top->flash[12] * 3 / 5 * (1 - dark))));
+            Blend(5, false, false);
+            for (int i = 0; i < 12; ++i)
+                if (top->iconShown[i] && (top->iconX[i] || top->iconY[i]))
+                {
+                    const Tex3DS_SubTexture icon = RouletteSub(RP_ICON_X(i), RP_ICON_Y(i), 16, 16, 256, 128);
+                    float len = sqrtf((float)(top->iconX[i] * top->iconX[i] + top->iconY[i] * top->iconY[i]));
+                    float x = ROULETTE_WHEEL_X + top->iconX[i] * ROULETTE_ICON_R / len;
+                    float y = sRouletteCy + top->iconY[i] * ROULETTE_ICON_R / len;
+
+                    /* hns927: turned with its slot, as the game turns its icons
+                     * (the Pokemon's top towards the rim). */
+                    C2D_DrawImageAtRotated((C2D_Image){&sRoulettePiecesTex, &icon}, x, y, 0,
+                                           atan2f((float)top->iconX[i], (float)-top->iconY[i]), &plain, 1, 1);
+                }
+        }
+    }
+    /* hns929 (Fable): the balls go under Shroomish and Taillow while they
+     * are out, as the game's subpriorities put them (the balls 52-57, the
+     * Pokemon 50, their shadows 51), over the picture otherwise. */
+    if (have && top->clearMonShown)
+        RouletteDrawBalls(top, &plain);
+    /* The game's picture (Shroomish, Taillow, their shadows) at 1.5x about
+     * the wheel's centre, its backdrop clear (it carries the game's shake). */
+    Blend(5, false, false);
+    SurfaceFilter(GPU_NEAREST);
+    C2D_DrawImageAt((C2D_Image){&sSurface, &picture}, ROULETTE_WHEEL_X - 116 * ROULETTE_SCALE,
+                    ROULETTE_WHEEL_Y - 80 * ROULETTE_SCALE, 0, NULL, ROULETTE_SCALE, ROULETTE_SCALE);
+    if (have && !top->clearMonShown)
+        RouletteDrawBalls(top, &plain);
+    if (have)
+    {
+        const Tex3DS_SubTexture credit = RouletteSub(0, 64, 64, 32, 256, 128);
+        const Tex3DS_SubTexture counter = RouletteSub(8, 96, 48, 8, 256, 128);
+
+        C2D_DrawImageAt((C2D_Image){&sRoulettePiecesTex, &credit}, 10, 10, 0, &plain, 1, 1);
+        C2D_DrawImageAt((C2D_Image){&sRoulettePiecesTex, &counter}, 400 - 10 - 48, 10, 0, &plain, 1, 1);
+    }
+}
+
 static void RenderEye(C3D_RenderTarget *target, uint32_t clear, float parallax)
 {
     const Tex3DS_SubTexture logical = {CTR_GAME_WIDTH, CTR_GAME_HEIGHT, 0, 1,
@@ -12785,7 +14061,8 @@ static void RenderEye(C3D_RenderTarget *target, uint32_t clear, float parallax)
     sParallax = parallax;
     sLayerShift = 0;
     BlendForget();
-    ColourClear(sLogical, clear);
+    /* hns918: the roulette's picture with its backdrop clear, over Cornsmut's wheel. */
+    ColourClear(sLogical, target != sBottom && CtrRoulette_WheelOnly() ? clear & 0x00FFFFFFu : clear);
     sIndicatorApartHere = scene;
     if (scene) RenderBattleScene(clear);
     SceneOn(sLogical);
@@ -12800,6 +14077,9 @@ static void RenderEye(C3D_RenderTarget *target, uint32_t clear, float parallax)
     if (scene) HudDrawCrisp(HUD_SPRITE_DEPTH);
     /* After a scene composed on its own, only the text box is left. */
     if (scene) sLayerExclude = 63 & ~(1u | 32u | BattleBoxLayers());
+    /* hns918: the roulette's top screen is the wheel alone: no text box, no
+     * grid, and Cornsmut's wheel in place of the game's (RouletteFrameDraw). */
+    if (target != sBottom && !scene && CtrRoulette_WheelOnly()) sLayerExclude |= 1u | 2u | 4u;
     if (!(Reg(0) & 128))
     {
         if (target != sBottom) Compose();
@@ -12899,6 +14179,10 @@ static void RenderEye(C3D_RenderTarget *target, uint32_t clear, float parallax)
             }
         }
     }
+    else if (!sStageZoomed && !sGbaPicture && sCentredScreen == CTR_CENTRED_SLOTS)
+        SlotsCabinetDraw();
+    else if (!sStageZoomed && !sGbaPicture && sCentredScreen == CTR_CENTRED_ROULETTE)
+        RouletteFrameDraw();
     else if (sStageZoomed || sGbaPicture || sCentredScreen == CTR_CENTRED_ZOOMED
           || sCentredScreen == CTR_CENTRED_BLENDER)
     {
@@ -16786,6 +18070,61 @@ static void DrawNoHome(C3D_RenderTarget *target)
     C2D_Flush();
 }
 
+/*
+ * Game Corner HD (3ds_gamecorner.c): Voltorb Flip's board at the screen's own
+ * size, put over the GBA's magnified picture - which still runs under it,
+ * the game unchanged. One texture, written again only when the board's
+ * state changed.
+ */
+static C3D_Tex sCornerTex;
+static bool sCornerTexFailed;
+static uint16_t sCornerPixels[CTR_GAME_WIDTH * CTR_GAME_HEIGHT];
+
+static bool CornerTopReady(void)
+{
+    bool changed = false;
+
+    if (!CtrGameCorner_TopFrame(sCornerPixels, &changed))
+        return false;
+    if (!sCornerTex.data)
+    {
+        if (sCornerTexFailed || !C3D_TexInit(&sCornerTex, 512, 256, GPU_RGBA5551))
+        {
+            if (!sCornerTexFailed)
+                CtrLog_Write(CTR_LOG_VIDEO, "game corner: no memory for its texture; the GBA's picture shown");
+            sCornerTexFailed = true;
+            return false;
+        }
+        C3D_TexSetFilter(&sCornerTex, GPU_NEAREST, GPU_NEAREST);
+        changed = true;
+    }
+    if (changed)
+    {
+        uint16_t *data = sCornerTex.data;
+
+        for (unsigned y = 0; y < CTR_GAME_HEIGHT; ++y)
+            for (unsigned x = 0; x < CTR_GAME_WIDTH; ++x)
+                data[CtrVideo_Texel(x, y, 512)] = sCornerPixels[y * CTR_GAME_WIDTH + x];
+        C3D_TexFlush(&sCornerTex);
+    }
+    return true;
+}
+
+static void DrawCornerTop(C3D_RenderTarget *target)
+{
+    const Tex3DS_SubTexture whole = {CTR_GAME_WIDTH, CTR_GAME_HEIGHT, 0, 1,
+        CTR_GAME_WIDTH / 512.0f, 1 - CTR_GAME_HEIGHT / 256.0f};
+
+    C2D_Prepare();
+    C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+    BlendForget();
+    SceneOn(target);
+    C2D_ViewReset();
+    Blend(5, false, false);
+    C2D_DrawImageAt((C2D_Image){&sCornerTex, &whole}, 0, 0, 0, NULL, 1, 1);
+    C2D_Flush();
+}
+
 static void DrawPoisonVeil(C3D_RenderTarget *target, unsigned alpha)
 {
     C2D_Prepare();
@@ -17251,10 +18590,64 @@ void CtrVideo_Present(void)
 
     sFrameFlat = 0;
     sStats.stereoSampleMs = sStats.stereoEyesMs = 0.0f;
+    /* hns934: the roulette's way out, stepped (and logged) once a frame. */
+    {
+        static uint8_t prev;
+        static unsigned long look[2];
+
+        sRouletteExit = CtrRoulette_ExitTick((unsigned long)sStats.frames);
+        /* hns937: and the slots' (one or the other is ever under way). */
+        {
+            uint8_t slots = CtrSlots_ExitTick((unsigned long)sStats.frames);
+            uint8_t vf = CtrVoltorbFlip_ExitTick((unsigned long)sStats.frames);
+
+            if (!sRouletteExit) sRouletteExit = slots;
+            if (!sRouletteExit) sRouletteExit = vf;
+            /* hns938 (Cornsmut): on the way in, black from the field's fade
+             * out reaching black to the game's own fade in (the roulette
+             * showed the game's own table for two frames first). */
+            sCornerEnterBlack = CtrRoulette_EnterFade() == 16 || CtrSlots_EnterFade() == 16
+                             || CtrVoltorbFlip_EnterFade() == 16;
+
+        }
+        /* hns934: what the top screen is set to, 2 and 60 frames into the
+         * field after the roulette (Fable saw the field drawn small at the
+         * top left, black to the right and below, after leaving it). */
+        if (prev == 2 && sRouletteExit != 2)
+        {
+            look[0] = (unsigned long)sStats.frames + 2;
+            look[1] = (unsigned long)sStats.frames + 60;
+        }
+        prev = sRouletteExit;
+        for (int i = 0; i < 2; ++i)
+            if (look[i] && (unsigned long)sStats.frames == look[i])
+            {
+                look[i] = 0;
+                CtrLog_Write(CTR_LOG_VIDEO, "roulette exit +%d: stage %d zoomed %d centred %u gba %d battle %d "
+                             "trans %d hold %d view %d,%d clip %d-%d,%d-%d zoom %.2f off %.1f,%.1f route %u "
+                             "fieldLayers %d dispcnt %04x bg0-3 %04x %04x %04x %04x mosaic %04x",
+                             i ? 60 : 2, sStage, sStageZoomed, sCentredScreen, sGbaPicture, sBattle, sTransition,
+                             sHoldTop, sViewX, sViewY, sClipX0, sClipX1, sClipY0, sClipY1, sZoom, sOffX, sOffY,
+                             (unsigned)sStats.route, sFieldLayers, Reg(0), Reg(8), Reg(0xa), Reg(0xc), Reg(0xe),
+                             Reg(0x4c));
+            }
+    }
     if (!sMemory.regs) CtrPlatform_Fatal("VIDEO has no logical memory bound");
     /* The PokéNav, the PC's boxes and the bag are drawn on the bottom screen, whether
      * or not the top is held. */
-    bool bottom = BottomReady(BottomScreen(sCentredRequested) && !sStageRequested);
+    bool bottomWanted = BottomScreen(sCentredRequested) && !sStageRequested;
+    /* hns881: in an emulator the bottom render target is kept for every
+     * screen: the CPU-drawn ones reach the screen through it too. */
+    bool emuGpu = CtrBottom_EmuGpu();
+    static bool vividRead;
+
+    if (emuGpu && !vividRead)
+    {
+        vividRead = true;
+        CtrVideo_VividChanged();
+    }
+    bool bottomReady = BottomReady(bottomWanted || emuGpu);
+    bool bottom = bottomWanted && bottomReady;
     sBottomInUse = bottom;
     /* Nor is the shop's BUY screen ever shown on the top screen while its
      * surface down there is not ready yet. */
@@ -17264,6 +18657,34 @@ void CtrVideo_Present(void)
         sStats.route = CTR_ROUTE_BLANK;
         sStats.gapMs = sStats.arriveMs = sStats.prepMs = 0.0f;
         CtrBottom_Commit();
+        /* hns930: in an emulator the bottom screen reaches the display only
+         * through the GPU (EmuBottomDraw, hns881), which this held path
+         * skipped: the bottom screen's own pages drawn while the top is held
+         * (the Fly map, the Pokegear on its way in) never showed, the bottom
+         * stayed black (Cornsmut, Azahar). Drawn and passed on here too; the
+         * top screen is not touched. */
+        if (emuGpu && bottomReady && C3D_FrameBegin(C3D_FRAME_SYNCDRAW))
+        {
+            sInFrame = true;
+            if (sEmuPending)
+            {
+                u32 *fb = (u32 *)gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
+
+                sEmuPending = false;
+                if (sBottom && fb && gfxGetScreenFormat(GFX_BOTTOM) == GSP_RGB565_OES)
+                    C3D_SyncDisplayTransfer((u32 *)sBottom->frameBuf.colorBuf, GX_BUFFER_DIM(BOTTOM_SIZE, BOTTOM_WIDTH),
+                                            fb, GX_BUFFER_DIM(BOTTOM_SIZE, BOTTOM_WIDTH),
+                                            GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0)
+                                            | GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGB565)
+                                            | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565)
+                                            | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+            }
+            EmuBottomDraw(0);
+            C3D_FrameEnd(0);
+            sInFrame = false;
+            ++sStats.frames;
+            return;
+        }
         gspWaitForVBlank();
         ++sStats.frames;
         return;
@@ -17314,6 +18735,27 @@ void CtrVideo_Present(void)
     /* The PokéNav's radio is not laid out as its other screens (NavCompose):
      * it goes in the middle as the Pokédex does. */
     if (sCentredScreen == CTR_CENTRED_POKENAV && CtrPokenavRadio_IsOpen()) sCentredScreen = CTR_CENTRED_RADIO;
+    /*
+     * hns935: the roulette and the slots compose only inside the GBA's
+     * 240x160 (the clip cut below, hns906). Leaving, the game loads the
+     * field with no VBlank callback, so the view stays theirs a few frames:
+     * the field's layer cells drawn then were drawn inside that cut and kept
+     * as done, and the field came back as a 240x160 picture at the top left,
+     * black to the right and below, until its tiles changed (Cornsmut's
+     * recording, Fable). The layer textures go when they leave: the field's
+     * first frame draws its layers whole.
+     */
+    {
+        static unsigned prevCentred;
+
+        if ((prevCentred == CTR_CENTRED_ROULETTE || prevCentred == CTR_CENTRED_SLOTS) && sCentredScreen != prevCentred)
+        {
+            LayersRelease();
+            CtrLog_Write(CTR_LOG_VIDEO, "%s left at frame %lu: layer textures released, drawn whole again",
+                         prevCentred == CTR_CENTRED_ROULETTE ? "roulette" : "slots", (unsigned long)sStats.frames);
+        }
+        prevCentred = sCentredScreen;
+    }
     sBattle = sBattleRequested && !sStage && !sCentred;
     /*
      * GBA view (Makefile GBA_VIEW): the game is laid out for the GBA's 240x160
@@ -17419,6 +18861,7 @@ void CtrVideo_Present(void)
     sRenderReserve = sBattle ? RENDER_RESERVE_MOST : RENDER_RESERVE;
     Flat2D();
     /* The last frame's bottom screen, ahead of the scan (BottomTransfer). */
+    if (sEmuPending) EmuBottomTransfer();
     if (bottom) BottomTransfer();
     else
     {
@@ -17605,9 +19048,15 @@ void CtrVideo_Present(void)
     bool voxel = overworld && CtrVoxel_Update();
     /* A new map still being made - a frame or two, behind the fade - is
      * black rather than the 2D picture flashing up before the 3D one. */
-    bool blank = overworld && !voxel && CtrVoxel_IsWarmingUp();
+    /* hns934: and black from the roulette's fade-out reaching black to the
+     * field's first frame (the wheel flashed back bright for 3 frames). */
+    /* hns940: and the roulette up before its view is (its first frames
+     * showed the game's own table, grey, magnified). */
+    bool blank = (overworld && !voxel && CtrVoxel_IsWarmingUp()) || sRouletteExit == 2 || sCornerEnterBlack
+              || (CtrRoulette_Up() && sCentredScreen != CTR_CENTRED_ROULETTE);
 #else
-    const bool voxel = false, overworld = false, blank = false;
+    const bool voxel = false, overworld = false,
+               blank = sRouletteExit == 2 || sCornerEnterBlack || (CtrRoulette_Up() && sCentredScreen != CTR_CENTRED_ROULETTE);
 #endif
     /*
      * A battle in front of the voxel world: the world updated as the battle's
@@ -17679,7 +19128,9 @@ void CtrVideo_Present(void)
      * size, so with the 3D slider up the Game Corners' games, the Frontier's
      * screens and the contests shrank back to a small picture. */
     if (sStageZoomed || (!sStage && !sBattle && (sCentredScreen == CTR_CENTRED_ZOOMED
-                                                 || sCentredScreen == CTR_CENTRED_BLENDER)))
+                                                 || sCentredScreen == CTR_CENTRED_BLENDER
+                                                 || sCentredScreen == CTR_CENTRED_SLOTS
+                                                 || sCentredScreen == CTR_CENTRED_ROULETTE)))
         stereo = planes = false;
     if (stereo != sStereo) { gfxSet3D(stereo); sStereo = stereo; }
     /* The voxel world reports the slider in tenths, the 2D path its pixels. */
@@ -17741,12 +19192,19 @@ void CtrVideo_Present(void)
     PORT_PROF_END(layers, PORT_PROF_LAYERS);
     PORT_PROF_BEGIN(draw);
 
+    if (!bottom || sCentredScreen != CTR_CENTRED_POKEDEX_CAUGHT)
+        DexFrameGone();
+    PORT_PROF_BEGIN(dTop);
     if (bottom)
     {
         /* The top screen is not drawn: it keeps the frame it showed last.
          * The bottom one keeps its own while the Pokédex loads a screen. */
         sPlanes = 0;
         if (!CtrPokedex_HoldFrame()) RenderEye(sBottom, clear, 0.0f);
+        /* hns888: the Pokedex frame on the top screen while a catch's page
+         * is on this one. */
+        if (sCentredScreen == CTR_CENTRED_POKEDEX_CAUGHT)
+            DexFrameDraw(sTop);
         /* The trade is on both screens (TallPicture): the top one is drawn
          * after all, for both eyes alike. */
         if (TallPicture())
@@ -17769,8 +19227,15 @@ void CtrVideo_Present(void)
     }
     else if (blank)
     {
+        /* hns940: drawn on as well as cleared. A clear alone does not mark
+         * the target used, so it was never sent to the screen: the top kept
+         * its last picture (the field frozen half faded on the way into the
+         * roulette, Cornsmut's recording). */
         sPlanes = 0;
         C2D_TargetClear(sTop, C2D_Color32(0, 0, 0, 255));
+        SceneOn(sTop);
+        C2D_ViewReset();
+        C2D_DrawRectSolid(0, 0, 0, 400, 240, C2D_Color32(0, 0, 0, 255));
     }
 #if CTR_VOXEL_ENABLED
     else if (sBattleWorld)
@@ -17811,6 +19276,13 @@ void CtrVideo_Present(void)
         RenderEye(sTop, clear, sStats.stereo);
         RenderEye(sTopRight, clear, -(float)sStats.stereo);
     }
+    PORT_PROF_END(dTop, PORT_PROF_D_TOP);
+    PORT_PROF_BEGIN(dExtra);
+    if (!bottom && !blank && !voxel && !sTransition && CornerTopReady())
+    {
+        DrawCornerTop(sTop);
+        if (stereo) DrawCornerTop(sTopRight);
+    }
     if (sStats.frames < sNoHomeUntil && !bottom)
     {
         DrawNoHome(sTop);
@@ -17839,6 +19311,11 @@ void CtrVideo_Present(void)
 #endif
     /* Queued in the frame, behind the drawing into sBottom (BottomTransfer). */
     if (bottom) BottomTransferLater();
+    PORT_PROF_END(dExtra, PORT_PROF_D_EXTRA);
+    PORT_PROF_BEGIN(dEmu);
+    if (emuGpu && bottomReady)
+        EmuBottomDraw(!bottom ? 0 : BottomWhole(sCentredScreen) ? BOTTOM_WIDTH : BOTTOM_SIZE);
+    PORT_PROF_END(dEmu, PORT_PROF_D_EMU);
     PORT_PROF_END(draw, PORT_PROF_DRAW);
     PORT_PROF_BEGIN(frameEnd);
     float gpuStartMs;

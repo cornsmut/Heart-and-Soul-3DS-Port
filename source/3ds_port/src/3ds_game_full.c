@@ -414,6 +414,16 @@ void CtrCentredZoomed_SetVBlankCallback(IntrCallback callback)
     SetCentredCallback(callback, CTR_CENTRED_ZOOMED);
 }
 
+void CtrCentredSlots_SetVBlankCallback(IntrCallback callback)
+{
+    SetCentredCallback(callback, CTR_CENTRED_SLOTS);
+}
+
+void CtrCentredRoulette_SetVBlankCallback(IntrCallback callback)
+{
+    SetCentredCallback(callback, CTR_CENTRED_ROULETTE);
+}
+
 void CtrCentredLinkSave_SetVBlankCallback(IntrCallback callback)
 {
     SetCentredCallback(callback, CTR_CENTRED_LINK_SAVE);

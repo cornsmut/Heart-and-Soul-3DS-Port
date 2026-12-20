@@ -52,6 +52,11 @@ enum
     PORT_PROF_TR_COMPOSE, /* the transition's own picture composed */
     PORT_PROF_TR_DRAW,    /* the field drawn to the screen in bands */
     PORT_PROF_TR_PICTURE, /* the transition's picture drawn over it */
+    /* hns898: parts of draw, to find the battle's 17 ms frames: */
+    PORT_PROF_D_TOP,      /* the top screen's picture (whichever route) */
+    PORT_PROF_D_EXTRA,    /* corner, badges, poison veil over it */
+    PORT_PROF_D_EMU,      /* the emulator's bottom screen (EmuBottomDraw) */
+    PORT_PROF_D_FILL,     /* in it: the texture refilled from the copy */
     PORT_PROF_COUNT
 };
 

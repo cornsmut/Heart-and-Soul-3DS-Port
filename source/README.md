@@ -12,7 +12,7 @@ This folder is the port's own source code. It holds every file the port adds to,
 
 No game data. The ROM, and anything made from it, is never published. Heart & Soul's own graphics, sound and maps are in [Heart & Soul's repository](https://github.com/PokemonHnS-Development/pokehns-expansion).
 
-The port's own art is not here either. That means the painted and extended battle backgrounds, the move and title backgrounds, the widened map edges, the bottom-screen art, and the headers made from them (`src/data/ctr_*` and `3ds_port/src/3ds_bottom_art.h`). Neither are the art-preparation scripts that worked on those pictures. **So this source does not build as it is.** It is published so that you can read and learn from the port's code.
+The port's own art is not here either. That means the painted and extended battle backgrounds, the move and title backgrounds, the widened map edges, the bottom-screen art, the Game Corner's art (Voltorb Flip, the slot machine and the roulette), the Pokédex frame and the MAP bar's icons, and the headers made from them (`src/data/ctr_*`, `3ds_port/src/3ds_bottom_art.h`, `3ds_gamecorner_art.h`, `3ds_slot_cabinet.h`, `3ds_slot_lever.h`, `3ds_slot_panel.h`, `3ds_roulette_art.h`, `3ds_dex_frame.h` and `3ds_clock_icons.h`). Neither are the art-preparation scripts that worked on those pictures. **So this source does not build as it is.** It is published so that you can read and learn from the port's code.
 
 ## Building, for reference
 

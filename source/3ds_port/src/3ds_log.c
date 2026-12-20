@@ -720,3 +720,46 @@ void CtrLog_DrawOverlay(const char *text)
     consoleSelect(&sConsole);
     LightLock_Unlock(&sConsoleLock);
 }
+
+/*
+ * hns874: one line at start saying whether this log comes from an emulator
+ * whose CPU interpreter gets division by a constant wrong. Azahar with its
+ * CPU JIT off (and Manic EMU on an iPhone, which runs Azahar that way) gives
+ * 2720 / 100 = 0, and that is what puts wrong pieces on the slot reels. The
+ * compiler turns these divisions into smmul (multiply-high); each answer is
+ * checked with a plain multiply. Nothing in the game changes: it only logs.
+ */
+void CtrLog_CpuMathCheck(void)
+{
+    static volatile int sX;
+    unsigned wrong = 0, total = 0;
+    int firstX = -1, firstD = 0, firstGot = 0;
+
+    for (int x = 0; x <= 20000; x += 4)
+    {
+        int v, q;
+
+        sX = x;
+        v = sX;
+        q = v / 100;
+        total++;
+        if (!(q * 100 <= v && v < (q + 1) * 100))
+        {
+            if (!wrong++) firstX = v, firstD = 100, firstGot = q;
+        }
+        sX = x;
+        v = sX;
+        q = v / 60;
+        total++;
+        if (!(q * 60 <= v && v < (q + 1) * 60))
+        {
+            if (!wrong++) firstX = v, firstD = 60, firstGot = q;
+        }
+    }
+    if (!wrong)
+        CtrLog_Write(CTR_LOG_BOOT, "cpu: math check ok (%u of %u): a 3DS, or an emulator with its CPU JIT on", total, total);
+    else
+        CtrLog_Write(CTR_LOG_BOOT, "cpu: math check %u wrong of %u (first %d/%d gave %d): an emulator with its CPU JIT off "
+                     "(Azahar's interpreter, as Manic EMU on iPhone); the slot reels will show wrong pieces",
+                     wrong, total, firstX, firstD, firstGot);
+}

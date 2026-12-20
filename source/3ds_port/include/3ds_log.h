@@ -9,6 +9,8 @@ typedef enum
 } CtrLogCategory;
 
 void CtrLog_Init(void);
+/* hns874: logs whether the CPU gets division by a constant right (an emulator with its JIT off does not). */
+void CtrLog_CpuMathCheck(void);
 void CtrLog_Close(void);
 /* The last drain of the log to the card: how long it took and how long ago it
  * ended, in ms (0 and a large age before the first). */

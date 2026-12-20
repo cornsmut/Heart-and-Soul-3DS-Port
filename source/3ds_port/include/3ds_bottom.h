@@ -26,6 +26,8 @@ void CtrBottom_BlitRect(const uint16_t *canvas, int x0, int y0, int x1, int y1);
 void CtrBottom_LastBlitTicks(uint64_t *copy, uint64_t *flush);
 /* The whole canvas at level/4 of its brightness (0..4), for fades. */
 void CtrBottom_BlitDim(const uint16_t *canvas, int level);
+/* hns934: the whole canvas at k/16 of its brightness (0..16). */
+void CtrBottom_BlitFade(const uint16_t *canvas, int k);
 /* True while a battle's entrance fade owns the bottom screen (3ds_bottom_ui.c). */
 bool CtrBottom_IntroRunning(void);
 /* Something other than the blits wrote the framebuffer: the next blit copies all it covers. */
@@ -38,6 +40,12 @@ void CtrBottom_Commit(void);
 void CtrBottom_GpuColumns(int columns, bool wrote);
 /* The diagnostic console has the screen: one buffer from now on. */
 void CtrBottom_SingleBuffer(void);
+/* hns881: in an emulator (Citra's IS_CITRA, asked once) the bottom screen
+ * is drawn by the GPU from a copy the CPU writes (CtrBottom_Shadow, laid out
+ * as the framebuffer; *version changes with every write). */
+void CtrBottom_EmuCheck(void);
+bool CtrBottom_EmuGpu(void);
+const uint16_t *CtrBottom_Shadow(uint32_t *version);
 /* Every copy to the screen from now on scaled channel by channel (out of
  * 256; 256 256 256 leaves it as it is): the light of the hour. Whether it
  * changed - a whole copy is then due. */
@@ -45,6 +53,9 @@ bool CtrBottom_SetTint(int r, int g, int b);
 /* The tint set, and whether there is one: the compositor's bottom screens
  * (the PokéNav, the PC, the Pokédex) take it on too. */
 bool CtrBottom_GetTint(int rgb[3]);
+/* hns897: the area written since the last call (columns [x0, x1), rows of
+ * a framebuffer column [r0, r1)); false if none. Emulator GPU route only. */
+bool CtrBottom_ShadowDirty(int *x0, int *x1, int *r0, int *r1);
 
 /* Game side. Init before AgbMain; Frame once per frame, after input is
  * scanned and before the game reads its keys. */

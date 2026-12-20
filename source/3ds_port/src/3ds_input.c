@@ -51,6 +51,21 @@ void CtrInput_Scan(void)
         up &= ~(uint32_t)(KEY_ZL | KEY_ZR);
     }
     /*
+     * hns905 (Cornsmut): the C-stick (a New 3DS's, or a Circle Pad Pro's) is
+     * a second D-pad: each of its four directions presses the D-pad's.
+     */
+    {
+        static const uint32_t stick[4] = { KEY_CSTICK_RIGHT, KEY_CSTICK_LEFT, KEY_CSTICK_UP, KEY_CSTICK_DOWN };
+        static const uint32_t pad[4] = { KEY_DRIGHT, KEY_DLEFT, KEY_DUP, KEY_DDOWN };
+
+        for (unsigned k = 0; k < 4; ++k)
+        {
+            if (raw & stick[k]) raw |= pad[k];
+            if (down & stick[k]) down |= pad[k];
+            if (up & stick[k]) up |= pad[k];
+        }
+    }
+    /*
      * A shoulder button that reads as held and never lets go - held when the
      * game started, or for twenty seconds on end - is a worn one (an Old 3DS
      * XL's L, hardware, 2026-11-17), not a finger: with it down the bottom

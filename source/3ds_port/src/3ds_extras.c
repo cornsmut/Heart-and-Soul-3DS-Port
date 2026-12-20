@@ -95,6 +95,18 @@ static const char *const sDexDone[] = {CTR_TEXT("TAP TO SET", "TOCA PARA ACTIVAR
 static const char *const sGivePockets[] = {CTR_TEXT("ITEMS", "OBJETOS", "OBJETS", "OGGETTI"), CTR_TEXT("POKE BALLS", "POKé BALLS", "POKÉ BALLS", "POKé BALL"), CTR_TEXT("TMS & HMS", "MT Y MO", "CT ET CS", "MT E MN"), CTR_TEXT("BERRIES", "BAYAS", "BAIES", "BACCHE"), CTR_TEXT("KEY ITEMS", "OBJ. CLAVE", "OBJ. RARES", "STRUM. BASE")};
 static const char *const sGiveCounts[] = {"1", "5", "10", "50", "99"};
 static const char *const sBattleViews[] = {"HD", "GBA"};
+/* hns883: VIVID COLORS (3ds_video_decode.c), offered only in an emulator.
+ * hns886: OFF/LOW/MEDIUM/HIGH = soft ceiling 1.15/1.35/1.50. */
+static const char *const sVividLevels[] = {CTR_TEXT("OFF", "NO", "NON", "NO"), CTR_TEXT("LOW", "BAJO", "BAS", "BASSO"),
+                                           CTR_TEXT("MEDIUM", "MEDIO", "MOYEN", "MEDIO"),
+                                           CTR_TEXT("HIGH", "ALTO", "HAUT", "ALTO")};
+bool CtrBottom_EmuGpu(void);
+void CtrVideo_VividChanged(void);
+
+static void VividChanged(void)
+{
+    CtrVideo_VividChanged();
+}
 static const char *const sBottomTints[] = {"AUTO", CTR_TEXT("OFF", "NO", "NON", "NO"),
                                            CTR_TEXT("MORNING", "MAÑANA", "MATIN", "MATTINA"),
                                            CTR_TEXT("NIGHT", "NOCHE", "NUIT", "NOTTE")};
@@ -332,6 +344,9 @@ const CtrExtra gCtrExtras[] =
     /* The lead Pokémon walking behind the player, on HGSS's sprites from the
      * data pack (src/follower_mon.c). */
     {CTR_EXTRAS_SCREEN(CTR_EXTRAS_ENHANCEMENTS, 1), CTR_TEXT("FOLLOWER", "ACOMPAÑANTE", "COMPAGNON", "COMPAGNO"), "follower", 2, 1, gCtrExtrasOffOn, NULL, NULL, NULL},
+    /* hns883 (Cornsmut, 12-16): stronger colours for OLED screens (the
+     * Retroid Pocket Duo); shown only in an emulator (CtrExtras_Shown). */
+    {CTR_EXTRAS_SCREEN(CTR_EXTRAS_ENHANCEMENTS, 1), CTR_TEXT("VIVID COLORS", "COLORES VIVOS", "COULEURS VIVES", "COLORI VIVACI"), "vivid_colors", 4, 0, sVividLevels, VividChanged, NULL, NULL},
 #ifdef CTR_BATTLE_FILL
     /* The battle on the top screen (3ds_video.c): HD info boxes and text box
      * over the magnified scene, or the GBA's own picture magnified. */
@@ -363,6 +378,9 @@ static bool OldWeather(const CtrExtra *extra)
  */
 bool CtrExtras_Shown(const CtrExtra *extra)
 {
+    /* hns883: VIVID COLORS only in an emulator (Citra's IS_CITRA, asked once). */
+    if (strcmp(extra->key, "vivid_colors") == 0)
+        return CtrBottom_EmuGpu();
     return strcmp(extra->key, "force_weather") != 0 && !OldWeather(extra);
 }
 
@@ -403,7 +421,7 @@ void CtrExtras_Step(const CtrExtra *extra, int direction)
  */
 void CtrExtras_ResetForNewGame(void)
 {
-    static const char *const sKeep[] = {"speed", "audio_clock", "bottom_tint", "give_pocket", "give_count"};
+    static const char *const sKeep[] = {"speed", "audio_clock", "bottom_tint", "give_pocket", "give_count", "vivid_colors"};
 
     for (unsigned i = 0; i < gCtrExtraCount; ++i)
     {

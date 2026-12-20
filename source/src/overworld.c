@@ -2,6 +2,7 @@
 #ifdef PLATFORM_3DS
 #include "3ds_extras.h"
 #include "3ds_daynight.h"
+#include "port_log.h"
 #endif
 #include "overworld.h"
 #include "dynamic_weather.h"
@@ -984,8 +985,75 @@ bool8 SetDiveWarpDive(u16 x, u16 y)
     return SetDiveWarp(CONNECTION_DIVE, x, y);
 }
 
+#ifdef PLATFORM_3DS
+/*
+ * hns898: where the time goes when the player walks over a map border (the
+ * field's one-frame hitches, 17-37 ms of game work in hns896's log). Each
+ * step's milliseconds, logged when the whole crossing took 8 ms or more.
+ */
+#include <stdio.h>
+#include "3ds_platform.h"
+#define CTR_MARK_MAX 20
+static uint64_t sCtrMarkLast;
+static uint64_t sCtrMarkStart;
+static const char *sCtrMarkNames[CTR_MARK_MAX];
+static float sCtrMarkMs[CTR_MARK_MAX];
+static unsigned sCtrMarkCount;
+float gCtrCrossNeighbourMs;
+unsigned gCtrCrossNeighbourBanks;
+
+static void CtrMarkBegin(void)
+{
+    sCtrMarkStart = sCtrMarkLast = CtrPlatform_Ticks();
+    sCtrMarkCount = 0;
+    gCtrCrossNeighbourMs = 0;
+    gCtrCrossNeighbourBanks = 0;
+}
+
+static void CtrMark(const char *name)
+{
+    uint64_t now = CtrPlatform_Ticks();
+
+    if (sCtrMarkCount < CTR_MARK_MAX)
+    {
+        sCtrMarkNames[sCtrMarkCount] = name;
+        sCtrMarkMs[sCtrMarkCount++] = CtrPlatform_TickMs(now - sCtrMarkLast);
+    }
+    sCtrMarkLast = now;
+}
+
+void CtrMarkCrossingEnd(const char *what, int group, int num, float extraMs, const char *extraName)
+{
+    char line[512];
+    int n;
+    unsigned i;
+    float total = CtrPlatform_TickMs(CtrPlatform_Ticks() - sCtrMarkStart) + extraMs;
+
+    if (total < 8.0f)
+        return;
+    n = snprintf(line, sizeof(line), "%s %d.%d: %.2f ms:", what, group, num, total);
+    for (i = 0; i < sCtrMarkCount && n > 0 && n < (int)sizeof(line); i++)
+        if (sCtrMarkMs[i] >= 0.3f)
+            n += snprintf(line + n, sizeof(line) - n, " %s=%.2f", sCtrMarkNames[i], sCtrMarkMs[i]);
+    if (extraName && n > 0 && n < (int)sizeof(line))
+        n += snprintf(line + n, sizeof(line) - n, " %s=%.2f", extraName, extraMs);
+    if (gCtrCrossNeighbourBanks && n > 0 && n < (int)sizeof(line))
+        snprintf(line + n, sizeof(line) - n, " (neighbour banks built %u, %.2f ms)", gCtrCrossNeighbourBanks,
+                 gCtrCrossNeighbourMs);
+    PORT_LOG("map timing: %s\n", line);
+}
+#define CTR_MARK_BEGIN() CtrMarkBegin()
+#define CTR_MARK(n) CtrMark(n)
+#define CTR_MARK_END(g, m) ((void)0)
+#else
+#define CTR_MARK_BEGIN() ((void)0)
+#define CTR_MARK(n) ((void)0)
+#define CTR_MARK_END(g, m) ((void)0)
+#endif
+
 void LoadMapFromCameraTransition(u8 mapGroup, u8 mapNum)
 {
+    CTR_MARK_BEGIN();
     SetWarpDestination(mapGroup, mapNum, WARP_ID_NONE, -1, -1);
 
     // Dont transition map music between BF Outside West/East
@@ -993,13 +1061,17 @@ void LoadMapFromCameraTransition(u8 mapGroup, u8 mapNum)
         TransitionMapMusic();
 
     ApplyCurrentWarp();
+    CTR_MARK("warp");
     LoadCurrentMapData();
+    CTR_MARK("data");
     LoadObjEventTemplatesFromHeader();
+    CTR_MARK("objtpl");
     TrySetMapSaveWarpStatus();
     ClearTempFieldEventData();
     ResetDexNavSearch();
     ResetCyclingRoadChallengeData();
     RestartWildEncounterImmunitySteps();
+    CTR_MARK("resets");
 #if FREE_MATCH_CALL == FALSE
     TryUpdateRandomTrainerRematches(mapGroup, mapNum);
 #endif //FREE_MATCH_CALL
@@ -1008,24 +1080,35 @@ void LoadMapFromCameraTransition(u8 mapGroup, u8 mapNum)
         MapResetTrainerRematches(mapGroup, mapNum);
 
     DoTimeBasedEvents();
+    CTR_MARK("timeev");
     SetSavedWeatherFromCurrMapHeader();
     ChooseAmbientCrySpecies();
+    CTR_MARK("cry");
     SetDefaultFlashLevel();
     Overworld_ClearSavedMusic();
     RunOnTransitionMapScript();
+    CTR_MARK("trscript");
     InitMap();
+    CTR_MARK("initmap");
     CopySecondaryTilesetToVramUsingHeap(gMapHeader.mapLayout);
+    CTR_MARK("tiles2");
     LoadSecondaryTilesetPalette(gMapHeader.mapLayout, TRUE); // skip copying to Faded, gamma shift will take care of it
+    CTR_MARK("pal2");
 
     ApplyWeatherColorMapToPals(GetNumPalsInPrimary(gMapHeader.mapLayout), NUM_PALS_TOTAL - GetNumPalsInPrimary(gMapHeader.mapLayout)); // palettes [6,12]
+    CTR_MARK("wxpal");
 
     InitSecondaryTilesetAnimation();
+    CTR_MARK("anim");
     UpdateLocationHistoryForRoamer();
     MoveAllRoamers();
     TryShowRoamerFlash();
+    CTR_MARK("roamers");
     DoCurrentWeather();
+    CTR_MARK("weather");
     ResetFieldTasksArgs();
     RunOnResumeMapScript();
+    CTR_MARK("rsscript");
 
     if (OW_HIDE_REPEAT_MAP_POPUP)
     {
@@ -1038,6 +1121,8 @@ void LoadMapFromCameraTransition(u8 mapGroup, u8 mapNum)
          || gMapHeader.regionMapSectionId != sLastMapSectionId)
             ShowMapNamePopup();
     }
+    CTR_MARK("popup");
+    CTR_MARK_END(mapGroup, mapNum);
 }
 
 static void LoadMapFromWarp(bool32 a1)
@@ -1913,6 +1998,34 @@ void UpdateTimeOfDay(void)
         gTimeBlend.startBlend = gTimeBlend.endBlend = gTimeOfDayBlend[TIME_DAY];
         gTimeOfDay = TIME_DAY;
     }
+#ifdef PLATFORM_3DS
+    /*
+     * hns851: a blend's weight is a share of 256. One far outside it (seen as
+     * -1290 on Manic EMU, from a time 18 hours past the morning's start
+     * while the hour said morning) took the field's colours past 31 a
+     * channel: cyan and magenta, the top bit set. Kept in 0..256, the colours
+     * stay the blend's own; the time it came from is logged.
+     */
+    {
+        s32 weight = (s16)gTimeBlend.weight, altWeight = (s16)gTimeBlend.altWeight;
+
+        if (weight < 0 || weight > DEFAULT_WEIGHT || altWeight < 0 || altWeight > DEFAULT_WEIGHT)
+        {
+            static s32 sLoggedHours = -1, sLoggedMinutes = -1;
+
+            if (hours != sLoggedHours || minutes != sLoggedMinutes)
+            {
+                PORT_LOG("time blend: weight %ld alt %ld out of 0..256 at %ld:%02ld (local %d:%02d:%02d day %d, override %u); kept in range\n",
+                         (long)weight, (long)altWeight, (long)hours, (long)minutes, gLocalTime.hours,
+                         gLocalTime.minutes, gLocalTime.seconds, gLocalTime.days, sHoursOverride);
+                sLoggedHours = hours;
+                sLoggedMinutes = minutes;
+            }
+            gTimeBlend.weight = weight < 0 ? 0 : weight > DEFAULT_WEIGHT ? DEFAULT_WEIGHT : weight;
+            gTimeBlend.altWeight = altWeight < 0 ? 0 : altWeight > DEFAULT_WEIGHT ? DEFAULT_WEIGHT : altWeight;
+        }
+    }
+#endif
 
     if (IS_HNS)
     {

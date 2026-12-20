@@ -32,6 +32,98 @@
 #include "constants/roulette.h"
 #include "constants/songs.h"
 
+#ifdef PLATFORM_3DS
+// Game Corner work: corner: lines in port.log (the gamecorner branch).
+#include "3ds_log.h"
+// hns873: the bottom screen's panel (3ds_gamecorner.h).
+#include "3ds_gamecorner.h"
+/*
+ * hns918 (Cornsmut): the top screen shows the wheel alone, in the round
+ * window of his table art; the game's message box goes to the bottom
+ * screen's panel. Each message the game prints in its box (window 0) is kept
+ * here as it is printed, and forgotten when the box is cleared.
+ */
+// hns921: EOS from the start. Zeroes are spaces in the game's text, so an
+// empty box read as 96 spaces with no end, and the bottom screen read on
+// past it into memory, drawing for ever (the freeze on entering, hns920).
+static u8 sCtrRlMessage[CTR_ROULETTE_MESSAGE] = {EOS};
+// hns924 (Cornsmut, Fable): the bottom screen shows the game's message as a
+// pop-up over the grid. The betting instruction is the one message the game
+// leaves up while it takes bets: it pops up once, when it is printed, and
+// goes at the first button press or touch (which still does what it does).
+static const u8 *sCtrRlMessageSource;
+static bool8 sCtrRlInstructionOpen;
+
+static u16 CtrRlPrint(u8 windowId, u8 fontId, const u8 *str, u8 x, u8 y, u8 speed,
+                      void (*callback)(struct TextPrinterTemplate *, u16))
+{
+    if (windowId == 0)
+    {
+        u16 n = 0;
+
+        while (str[n] != EOS && n < CTR_ROULETTE_MESSAGE - 1)
+        {
+            sCtrRlMessage[n] = str[n];
+            n++;
+        }
+        sCtrRlMessage[n] = EOS;
+        sCtrRlMessageSource = str;
+        sCtrRlInstructionOpen = TRUE;
+    }
+    return AddTextPrinterParameterized(windowId, fontId, str, x, y, speed, callback);
+}
+
+static void CtrRlClear(u8 windowId, bool8 copyToVram)
+{
+    if (windowId == 0)
+    {
+        sCtrRlMessage[0] = EOS;
+        sCtrRlMessageSource = NULL;
+    }
+    ClearStdWindowAndFrame(windowId, copyToVram);
+}
+
+#define AddTextPrinterParameterized CtrRlPrint
+#define ClearStdWindowAndFrame CtrRlClear
+
+/*
+ * hns918: the sprites of the table (the credit box, its digits, the
+ * multiplier, the ball counter, the grid's icons, headers, cursor and balls),
+ * kept off the top screen while it shows the wheel alone: hidden for the
+ * building of the sprites the screen shows, and put back as the game left
+ * them. The wheel is shown where it stands when it spins (the game slides it
+ * left while the grid is out), so it stays in the window.
+ */
+#define CTR_RL_TABLE_FIRST SPR_CREDIT
+#define CTR_RL_TABLE_LAST  SPR_GRID_BALL_6
+
+// hns926 (Cornsmut, Fable): each ball's drop-in on the top screen, by frames
+// since it became visible (CTR_RL_DROP_FRAMES and over: done, or none).
+#define CTR_RL_DROP_FRAMES 10
+static u8 sCtrRlDrop[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+static bool8 sCtrRlBallSeen[6];
+static void CtrRlTrackDrops(void);
+
+// A header or square tapped on the bottom screen, for the grid's next frame.
+static s8 sCtrTapSelection = -1;
+// "Keep playing?" is up (its YES and NO on the bottom screen).
+static bool8 sCtrKeepPlayingAsked;
+// hns934 (Cornsmut, Fable): the way out. 1 the game's fade to black (the
+// bottom screen keeps what it showed when it began, YES and NO with the
+// chosen one lit), 2 black until the field's first frame, 3 the field fading
+// in (both screens at its level). sCtrRlExitView: the panel as it was.
+static u8 sCtrRlExit;
+static u16 sCtrRlExitFrames;
+static CtrRouletteView sCtrRlExitView;
+// hns936: the darkest the fade got. The game puts the fade's level back to
+// 0 the frame it ends (palette.c, the hardware fade's finish), a frame or
+// more before the roulette is gone: the screens flashed back bright.
+static u8 sCtrRlExitFade;
+// hns938 (Cornsmut): the way in, from the field's fade to black (the bottom
+// screen fades with it) until the roulette's own picture is up.
+static bool8 sCtrRlEnter;
+#endif
+
 #define BALLS_PER_ROUND 6
 
 // "Board" is used in this file to refer to both the wheel and the bet selection grid
@@ -1053,9 +1145,57 @@ static const struct YesNoFuncTable sYesNoTable_KeepPlaying =
 
 static void CB2_Roulette(void)
 {
+#ifdef PLATFORM_3DS
+    // hns924: the instruction's pop-up goes at the first button press.
+    if (sCtrRlInstructionOpen && sCtrRlMessageSource == Roulette_Text_ControlsInstruction && gMain.newKeys)
+        sCtrRlInstructionOpen = FALSE;
+    RunTasks();
+    if (sRoulette && CtrRoulette_WheelOnly())
+    {
+        s16 offsetX = gSpriteCoordOffsetX;
+        bool8 kept[MAX_SPRITES];
+        u8 i;
+
+        // hns923: held at 0 through BuildOamBuffer too, which is where the
+        // sprites' screen places take the offset: the icons and the ball
+        // slid with the game's wheel while the wheel art stayed (hns922).
+        gSpriteCoordOffsetX = 0;
+        AnimateSprites();
+        CtrRlTrackDrops();
+        // Hidden for this picture only, then put back as the game left them:
+        // the table's sprites (hns918); the game's wheel centre and its
+        // Pokemon icons, drawn by the top screen itself (hns926); a ball in
+        // its drop-in, drawn by the top screen too (hns926).
+        for (i = 0; i < MAX_SPRITES; i++)
+            kept[i] = gSprites[i].invisible;
+        for (i = CTR_RL_TABLE_FIRST; i <= CTR_RL_TABLE_LAST; i++)
+            if (sRoulette->spriteIds[i] < MAX_SPRITES)
+                gSprites[sRoulette->spriteIds[i]].invisible = TRUE;
+        for (i = 0; i < NUM_ROULETTE_SLOTS; i++)
+            if (sRoulette->spriteIds[SPR_WHEEL_ICONS + i] < MAX_SPRITES)
+                gSprites[sRoulette->spriteIds[SPR_WHEEL_ICONS + i]].invisible = TRUE;
+        // hns928: every ball is drawn by the top screen (Cornsmut's rolling ball).
+        for (i = 0; i < BALLS_PER_ROUND; i++)
+            if (sRoulette->spriteIds[SPR_WHEEL_BALLS + i] < MAX_SPRITES)
+                gSprites[sRoulette->spriteIds[SPR_WHEEL_BALLS + i]].invisible = TRUE;
+        for (i = 0; i < MAX_SPRITES; i++)
+            if (gSprites[i].inUse && gSprites[i].callback == SpriteCB_WheelCenter)
+                gSprites[i].invisible = TRUE;
+        BuildOamBuffer();
+        gSpriteCoordOffsetX = offsetX;
+        for (i = 0; i < MAX_SPRITES; i++)
+            gSprites[i].invisible = kept[i];
+    }
+    else
+    {
+        AnimateSprites();
+        BuildOamBuffer();
+    }
+#else
     RunTasks();
     AnimateSprites();
     BuildOamBuffer();
+#endif
 #ifdef PORTABLE
     if (sRoulette)
     {
@@ -1072,7 +1212,20 @@ static void VBlankCB_Roulette(void)
     LoadOam();
     ProcessSpriteCopyRequests();
     TransferPlttBuffer();
+#ifdef PLATFORM_3DS
+    if (CtrRoulette_WheelOnly())
+    {
+        s16 offsetX = gSpriteCoordOffsetX;
+
+        gSpriteCoordOffsetX = 0;
+        UpdateWheelPosition();
+        gSpriteCoordOffsetX = offsetX;
+    }
+    else
+        UpdateWheelPosition();
+#else
     UpdateWheelPosition();
+#endif
     SetGpuReg(REG_OFFSET_BG1HOFS, 0x200 - sRoulette->gridX);
 
     if (sRoulette->shroomishShadowTimer)
@@ -1194,6 +1347,9 @@ static void CB2_LoadRoulette(void)
     switch (gMain.state)
     {
     case 0:
+#ifdef PLATFORM_3DS
+        sCtrRlExit = 0;
+#endif
         SetVBlankCallback(NULL);
         ScanlineEffect_Stop();
         SetVBlankHBlankCallbacksToNull();
@@ -1266,6 +1422,10 @@ static void CB2_LoadRoulette(void)
         gTasks[taskId].tBallNum = BALLS_PER_ROUND;
         gTasks[taskId].tCoins = GetCoins();
         AlertTVThatPlayerPlayedRoulette(GetCoins());
+#ifdef PLATFORM_3DS
+        CtrLog_Write(CTR_LOG_GAME, "corner: roulette start table %u special %u bet %u coins %u",
+                     sRoulette->tableId, sRoulette->isSpecialRate, sRoulette->minBet, GetCoins());
+#endif
         sRoulette->spinTaskId = CreateTask(Task_SpinWheel, 1);
         SetMainCallback2(CB2_Roulette);
         return;
@@ -1312,6 +1472,9 @@ static void Task_StartPlaying(u8 taskId)
 
 static void Task_AskKeepPlaying(u8 taskId)
 {
+#ifdef PLATFORM_3DS
+    sCtrKeepPlayingAsked = TRUE;
+#endif
     DisplayYesNoMenuDefaultYes();
     DrawStdWindowFrame(sTextWindowId, FALSE);
     AddTextPrinterParameterized(sTextWindowId, FONT_NORMAL, Roulette_Text_KeepPlaying, 0, 1, TEXT_SKIP_DRAW, 0);
@@ -1321,12 +1484,26 @@ static void Task_AskKeepPlaying(u8 taskId)
 
 static void Task_ContinuePlaying(u8 taskId)
 {
+#ifdef PLATFORM_3DS
+    sCtrKeepPlayingAsked = FALSE;
+#endif
     ClearStdWindowAndFrame(0, TRUE);
     gTasks[taskId].func = Task_SelectFirstEmptySquare;
 }
 
 static void Task_StopPlaying(u8 taskId)
 {
+#ifdef PLATFORM_3DS
+    // hns934: the bottom screen's panel as it is now, kept through the fade.
+    if (!CtrRoulette_View(&sCtrRlExitView))
+        memset(&sCtrRlExitView, 0, sizeof(sCtrRlExitView));
+    if (sCtrRlExitView.phase == CTR_ROULETTE_YESNO)
+        sCtrRlExitView.yesNoCursor = 1;   // NO (or B), what led here
+    sCtrRlExit = 1;
+    sCtrRlExitFrames = 0;
+    sCtrRlExitFade = 0;
+    sCtrKeepPlayingAsked = FALSE;
+#endif
     DestroyTask(sRoulette->spinTaskId);
     ExitRoulette(taskId);
 }
@@ -1454,11 +1631,30 @@ static void ProcessBetGridInput(u8 taskId)
 {
     u8 headerOffset = 0;
     bool8 dirPressed = FALSE;
-    if ((!(JOY_NEW(DPAD_UP))    || ((dirPressed = TRUE) && CanMoveSelectionInDir(&gTasks[taskId].tSelectionId, 0)))
-     && (!(JOY_NEW(DPAD_DOWN))  || ((dirPressed = TRUE) && CanMoveSelectionInDir(&gTasks[taskId].tSelectionId, 1)))
-     && (!(JOY_NEW(DPAD_LEFT))  || ((dirPressed = TRUE) && CanMoveSelectionInDir(&gTasks[taskId].tSelectionId, 2)))
-     && (!(JOY_NEW(DPAD_RIGHT)) || ((dirPressed = TRUE) && CanMoveSelectionInDir(&gTasks[taskId].tSelectionId, 3)))
-     && (dirPressed))
+    bool8 moved;
+
+    moved = (!(JOY_NEW(DPAD_UP))    || ((dirPressed = TRUE) && CanMoveSelectionInDir(&gTasks[taskId].tSelectionId, 0)))
+         && (!(JOY_NEW(DPAD_DOWN))  || ((dirPressed = TRUE) && CanMoveSelectionInDir(&gTasks[taskId].tSelectionId, 1)))
+         && (!(JOY_NEW(DPAD_LEFT))  || ((dirPressed = TRUE) && CanMoveSelectionInDir(&gTasks[taskId].tSelectionId, 2)))
+         && (!(JOY_NEW(DPAD_RIGHT)) || ((dirPressed = TRUE) && CanMoveSelectionInDir(&gTasks[taskId].tSelectionId, 3)))
+         && (dirPressed);
+#ifdef PLATFORM_3DS
+    // hns873: a header or square tapped on the bottom screen: the selection
+    // moves there as a D-pad press moves it (no bet placed). A D-pad press on
+    // the same frame wins.
+    if (sCtrTapSelection >= 0)
+    {
+        if (!dirPressed && sCtrTapSelection != gTasks[taskId].tSelectionId)
+        {
+            gTasks[taskId].tSelectionId = sCtrTapSelection;
+            moved = TRUE;
+        }
+        CtrLog_Write(CTR_LOG_INPUT, "corner: roulette tap sel %d%s", sCtrTapSelection,
+                     moved ? "" : " (already chosen)");
+        sCtrTapSelection = -1;
+    }
+#endif
+    if (moved)
     {
         u8 i;
         DrawGridBackground(gTasks[taskId].tSelectionId);
@@ -1508,6 +1704,10 @@ static void Task_PlaceBet(u8 taskId)
     if ((gTasks[taskId].tCoins -= sRoulette->minBet) < 0)
         gTasks[taskId].tCoins = 0;
     SetCreditDigits(gTasks[taskId].tCoins);
+#ifdef PLATFORM_3DS
+    CtrLog_Write(CTR_LOG_GAME, "corner: roulette bet on %u multiplier %d coins %d",
+                 gTasks[taskId].tSelectionId, gTasks[taskId].tMultiplier, gTasks[taskId].tCoins);
+#endif
     gTasks[taskId].func = Task_StartSpin;
 }
 
@@ -1818,6 +2018,11 @@ static void Task_TryIncrementWins(u8 taskId)
 
 static void Task_PrintSpinResult(u8 taskId)
 {
+#ifdef PLATFORM_3DS
+    CtrLog_Write(CTR_LOG_GAME, "corner: roulette ball hit slot %u won %d multiplier %d payout %d coins %d",
+                 sRoulette->hitSlot, gTasks[taskId].tWonBet, gTasks[taskId].tMultiplier,
+                 gTasks[taskId].tWonBet ? sRoulette->minBet * gTasks[taskId].tMultiplier : 0, gTasks[taskId].tCoins);
+#endif
     switch (gTasks[taskId].tWonBet)
     {
     case TRUE:
@@ -1984,6 +2189,9 @@ static void ExitRoulette(u8 taskId)
     RouletteFlash_Stop(&sRoulette->flashUtil, 0xFFFF);
     RouletteFlash_Reset(&sRoulette->flashUtil);
     SetCoins(gTasks[taskId].tCoins);
+#ifdef PLATFORM_3DS
+    CtrLog_Write(CTR_LOG_GAME, "corner: roulette end coins %d", gTasks[taskId].tCoins);
+#endif
     if (GetCoins() < sRoulette->minBet)
         gSpecialVar_0x8004 = TRUE;
     else
@@ -2011,6 +2219,11 @@ static void Task_ExitRoulette(u8 taskId)
         gFieldCallback = FieldCB_ContinueScriptHandleMusic;
         SetMainCallback2(CB2_ReturnToField);
         DestroyTask(taskId);
+#ifdef PLATFORM_3DS
+        // hns934: black on both screens until the field's first frame.
+        sCtrRlExit = 2;
+        sCtrRlExitFrames = 0;
+#endif
     }
 }
 
@@ -3335,6 +3548,9 @@ static void Task_AcceptMinBet(u8 taskId)
     BeginNormalPaletteFade(PALETTES_ALL, 0, 0, 16, RGB_BLACK);
     gPaletteFade.delayCounter = gPaletteFade.multipurpose2;
     UpdatePaletteFade();
+#ifdef PLATFORM_3DS
+    sCtrRlEnter = TRUE;
+#endif
     gTasks[taskId].func = Task_FadeToRouletteGame;
 }
 
@@ -4692,3 +4908,511 @@ static void SpriteCB_Taillow(struct Sprite *sprite)
     gSprites[sprite->sMonSpriteId].callback = SpriteCB_Taillow_FlyIn;
     m4aSongNumStart(SE_FALL, FlagGet(FLAG_SYS_GBS_ENABLED));
 }
+
+#ifdef PLATFORM_3DS
+// hns873: the bottom screen's panel (3ds_gamecorner.h, 3ds_bottom_ui.c).
+static bool8 CtrRouletteUp(void)
+{
+    return sRoulette != NULL && gMain.callback2 == CB2_Roulette && sRoulette->playTaskId < NUM_TASKS
+        && gTasks[sRoulette->playTaskId].isActive;
+}
+
+bool CtrRoulette_View(CtrRouletteView *view)
+{
+    const struct Task *task;
+    u8 id;
+
+    if (!CtrRouletteUp())
+        return false;
+    // hns938: up, its panel fades in itself. hns940: no 3 frames' wait (the
+    // wheel came in part way into its fade); the video keeps the top black
+    // until the roulette's view is on (CtrRoulette_Up).
+    sCtrRlEnter = FALSE;
+    // hns934: on the way out, the panel as it was when the fade began, at the
+    // fade's level (YES and NO stayed; PAYS and BET came back at once).
+    if (sCtrRlExit == 1)
+    {
+        *view = sCtrRlExitView;
+        if (gPaletteFade.y > sCtrRlExitFade)
+            sCtrRlExitFade = gPaletteFade.y;
+        view->fade = sCtrRlExitFade;
+        return true;
+    }
+    task = &gTasks[sRoulette->playTaskId];
+    memset(view, 0, sizeof(*view));
+    if (sCtrKeepPlayingAsked)
+    {
+        view->phase = CTR_ROULETTE_YESNO;
+        view->yesNoCursor = Menu_GetCursorPos() ? 1 : 0;
+    }
+    else if (task->func == Task_HandleBetGridInput)
+        view->phase = CTR_ROULETTE_GRID;
+    else if (task->func == Task_WaitForNextTask && (sRoulette->taskWaitKey & A_BUTTON))
+        view->phase = CTR_ROULETTE_WAIT;
+    else
+        view->phase = CTR_ROULETTE_BUSY;
+    view->selection = (u8)task->tSelectionId;
+    view->ballsLeft = task->tBallNum < BALLS_PER_ROUND ? BALLS_PER_ROUND - task->tBallNum : 0;
+    view->minBet = sRoulette->minBet;
+    view->coins = task->tCoins < 0 ? 0 : task->tCoins;
+    view->hitFlags = sRoulette->hitFlags;
+    view->fade = gPaletteFade.y;
+    /* hns916: the grid's colours as the game has them loaded (sWheel_Pal at
+     * BG palette 0, grid.bin's tiles): column headers 12:3; rows' headers
+     * 11:6, 11:11, 12:6; rows' squares 11:7, 11:12, 12:7. */
+    {
+        static const u16 sGridEntries[7] = {
+            BG_PLTT_ID(12) + 3,
+            BG_PLTT_ID(11) + 6, BG_PLTT_ID(11) + 11, BG_PLTT_ID(12) + 6,
+            BG_PLTT_ID(11) + 7, BG_PLTT_ID(11) + 12, BG_PLTT_ID(12) + 7,
+        };
+        for (id = 0; id < ARRAY_COUNT(sGridEntries); id++)
+            view->gridColour[id] = gPlttBufferUnfaded[sGridEntries[id]];
+    }
+    // hns918: the game's message, for the bottom screen. hns924: as a pop-up,
+    // and only while it is up (the instruction goes at the first press).
+    view->popup = sCtrRlMessage[0] != EOS
+               && !(sCtrRlMessageSource == Roulette_Text_ControlsInstruction && !sCtrRlInstructionOpen);
+    if (view->popup)
+    {
+        memcpy(view->message, sCtrRlMessage, sizeof(view->message));
+        view->message[CTR_ROULETTE_MESSAGE - 1] = EOS;
+    }
+    else
+        view->message[0] = EOS;
+    // hns924: the game's multiplier frame for the selection (0 blank, then
+    // x3, x4, x6, x12), as its own multiplier sprite shows it.
+    if (view->selection > 0 && view->selection < CTR_ROULETTE_IDS && view->selection <= NUM_GRID_SELECTIONS)
+        view->multiplierFrame = GetMultiplier(view->selection) ? GetMultiplierAnimId(view->selection) : 0;
+    for (id = 1; id < CTR_ROULETTE_IDS && id <= NUM_GRID_SELECTIONS; id++)
+    {
+        view->multiplier[id] = GetMultiplier(id);
+        view->hit[id] = view->multiplier[id] == 0;
+    }
+    return true;
+}
+
+// hns934: the way out (sCtrRlExit), once a frame from the video, which logs
+// with its frame numbers. Returns the phase after this frame's step.
+bool CtrGame_IsOverworld(void);
+uint8_t CtrRoulette_ExitTick(unsigned long frame)
+{
+    static u8 sLogged;
+
+    switch (sCtrRlExit)
+    {
+    case 1:
+        if (sLogged != 1)
+            CtrLog_Write(CTR_LOG_GAME, "corner: roulette exit fade starts at frame %lu", frame);
+        break;
+    case 2:
+        if (sLogged != 2)
+            CtrLog_Write(CTR_LOG_GAME, "corner: roulette exit black at frame %lu (fade began %u frames before)",
+                         frame, (unsigned)sCtrRlExitFrames);
+        if (CtrGame_IsOverworld())
+        {
+            CtrLog_Write(CTR_LOG_GAME, "corner: roulette exit field's first frame at frame %lu (fade %u%s)", frame,
+                         (unsigned)gPaletteFade.y, gPaletteFade.active ? ", active" : ", not active");
+            sCtrRlExit = 3;
+            sCtrRlExitFrames = 0;
+        }
+        else if (sCtrRlExitFrames > 600)
+        {
+            CtrLog_Write(CTR_LOG_GAME, "corner: roulette exit: no field after %u frames, black let go",
+                         (unsigned)sCtrRlExitFrames);
+            sCtrRlExit = 0;
+        }
+        break;
+    case 3:
+        // The field's fade in from black; over when it is (or 2 s at most:
+        // a fade the field does through its weather, not gPaletteFade).
+        if ((sCtrRlExitFrames > 2 && (!gPaletteFade.active || gPaletteFade.y == 0)) || sCtrRlExitFrames > 120)
+        {
+            CtrLog_Write(CTR_LOG_GAME, "corner: roulette exit field faded in at frame %lu (%u frames)", frame,
+                         (unsigned)sCtrRlExitFrames);
+            sCtrRlExit = 0;
+        }
+        break;
+    }
+    sLogged = sCtrRlExit;
+    if (sCtrRlExit && sCtrRlExitFrames < 0xFFFF)
+        ++sCtrRlExitFrames;
+    return sCtrRlExit;
+}
+
+// hns938: on the way in, the field's fade level for the bottom screen (16
+// once the field is gone), or 0xFF when not on the way in.
+uint8_t CtrRoulette_EnterFade(void)
+{
+    if (!sCtrRlEnter)
+        return 0xFF;
+    if (gMain.callback2 == CB2_LoadRoulette || gMain.callback2 == CB2_Roulette)
+        return 16;
+    return gPaletteFade.y > 16 ? 16 : gPaletteFade.y;
+}
+
+uint8_t CtrRoulette_ExitPhase(void)
+{
+    return sCtrRlExit;
+}
+
+// The field's fade while it comes in after the roulette (0 none, 16 black).
+uint8_t CtrRoulette_ExitFieldFade(void)
+{
+    if (sCtrRlExit == 2)
+        return 16;
+    if (sCtrRlExit == 3 && gPaletteFade.active)
+        return gPaletteFade.y > 16 ? 16 : gPaletteFade.y;
+    return 0;
+}
+
+void CtrRoulette_Select(uint8_t selectionId)
+{
+    if (!CtrRouletteUp() || selectionId == 0 || selectionId >= CTR_ROULETTE_IDS)
+        return;
+    sCtrTapSelection = selectionId;
+    // hns924: a touch on the grid closes the instruction's pop-up too.
+    if (sCtrRlMessageSource == Roulette_Text_ControlsInstruction)
+        sCtrRlInstructionOpen = FALSE;
+}
+
+// A 16x16 OBJ frame (1D mapping) as RGB565, see-through as 0x0001.
+static bool8 CtrReadIconSized(u16 gfxTag, u16 palTag, u16 firstTile, u16 *out, int size)
+{
+    const u8 *vram = (const u8 *)OBJ_VRAM0;
+    u16 tile = GetSpriteTileStartByTag(gfxTag);
+    u8 pal = IndexOfSpritePaletteTag(palTag);
+    const u16 *colours;
+    int x, y, across = size / 8;
+
+    if (tile == 0xFFFF || pal == 0xFF)
+        return FALSE;
+    tile += firstTile;
+    colours = gPlttBufferUnfaded + 0x100 + pal * 16;
+    for (y = 0; y < size; y++)
+        for (x = 0; x < size; x++)
+        {
+            u8 byte = vram[(tile + (y / 8) * across + x / 8) * 32 + (y % 8) * 4 + (x % 8) / 2];
+            u8 index = (x & 1) ? byte >> 4 : byte & 15;
+            u16 c = colours[index];
+
+            out[y * size + x] = index == 0 ? 0x0001
+                              : (u16)((c & 31) << 11 | ((c >> 5) & 31) << 6 | ((c >> 10) & 31));
+        }
+    return TRUE;
+}
+
+static bool8 CtrReadIcon(u16 gfxTag, u16 palTag, u16 firstTile, u16 *out)
+{
+    return CtrReadIconSized(gfxTag, palTag, firstTile, out, 16);
+}
+
+// hns924: a w x h OBJ frame (1D mapping) as RGB565, see-through as 0x0001.
+static bool8 CtrReadFrame(u16 gfxTag, u16 palTag, u16 firstTile, u16 *out, int w, int h)
+{
+    const u8 *vram = (const u8 *)OBJ_VRAM0;
+    u16 tile = GetSpriteTileStartByTag(gfxTag);
+    u8 pal = IndexOfSpritePaletteTag(palTag);
+    const u16 *colours;
+    int x, y;
+
+    if (tile == 0xFFFF || pal == 0xFF)
+        return FALSE;
+    tile += firstTile;
+    colours = gPlttBufferUnfaded + 0x100 + pal * 16;
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++)
+        {
+            u8 byte = vram[(tile + (y / 8) * (w / 8) + x / 8) * 32 + (y % 8) * 4 + (x % 8) / 2];
+            u8 index = (x & 1) ? byte >> 4 : byte & 15;
+            u16 c = colours[index];
+
+            out[y * w + x] = index == 0 ? 0x0001
+                           : (u16)((c & 31) << 11 | ((c >> 5) & 31) << 6 | ((c >> 10) & 31));
+        }
+    return TRUE;
+}
+
+/*
+ * hns918 (Cornsmut): the credit box with its digits and the ball counter, as
+ * the game has them on its picture's top right (x 176-239, y 0-39), drawn
+ * from their sprites into a 64 x 40 picture (RGB565, 0x0001 where nothing is)
+ * for the top right of the table art. True when it differs from last time.
+ */
+static void CtrDrawSprite(u16 *out, const struct Sprite *sprite)
+{
+    static const u8 sizes[3][4][2] = {
+        {{8, 8}, {16, 16}, {32, 32}, {64, 64}},
+        {{16, 8}, {32, 8}, {32, 16}, {64, 32}},
+        {{8, 16}, {8, 32}, {16, 32}, {32, 64}},
+    };
+    const u8 *vram = (const u8 *)OBJ_VRAM0;
+    const u16 *colours = gPlttBufferUnfaded + 0x100 + sprite->oam.paletteNum * 16;
+    int w, h, x0, y0, x, y;
+
+    if (sprite->invisible || !sprite->inUse || sprite->oam.shape > 2)
+        return;
+    w = sizes[sprite->oam.shape][sprite->oam.size][0];
+    h = sizes[sprite->oam.shape][sprite->oam.size][1];
+    x0 = sprite->x + sprite->x2 + sprite->centerToCornerVecX - CTR_ROULETTE_HUD_X;
+    y0 = sprite->y + sprite->y2 + sprite->centerToCornerVecY;
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++)
+        {
+            int px = x0 + x, py = y0 + y;
+            u8 byte, index;
+            u16 c;
+
+            if (px < 0 || py < 0 || px >= CTR_ROULETTE_HUD_W || py >= CTR_ROULETTE_HUD_H)
+                continue;
+            byte = vram[(sprite->oam.tileNum + (y / 8) * (w / 8) + x / 8) * 32 + (y % 8) * 4 + (x % 8) / 2];
+            index = (x & 1) ? byte >> 4 : byte & 15;
+            if (index == 0)
+                continue;
+            c = colours[index];
+            out[py * CTR_ROULETTE_HUD_W + px] = (u16)((c & 31) << 11 | ((c >> 5) & 31) << 6 | ((c >> 10) & 31));
+        }
+}
+
+// hns926: a ball turning visible starts its drop-in (display only).
+static void CtrRlTrackDrops(void)
+{
+    u8 i;
+
+    for (i = 0; i < BALLS_PER_ROUND; i++)
+    {
+        u8 id = sRoulette->spriteIds[SPR_WHEEL_BALLS + i];
+        bool8 seen = id < MAX_SPRITES && gSprites[id].inUse && !gSprites[id].invisible;
+
+        // hns929 (Fable): only a ball the game has just started rolling
+        // (SpriteCB_RollBall_Start) drops in; one that shows again for any
+        // other reason does not.
+        if (seen && !sCtrRlBallSeen[i] && gSprites[id].callback == SpriteCB_RollBall_Start)
+        {
+            sCtrRlDrop[i] = 0;
+            CtrLog_Write(CTR_LOG_GAME, "corner: roulette ball %u drop-in at angle %d (distance %d)", i + 1,
+                         (int)sRoulette->ballAngle, (int)sRoulette->ballDistToCenter);
+        }
+        else if (seen && sCtrRlDrop[i] < CTR_RL_DROP_FRAMES)
+        {
+            if (++sCtrRlDrop[i] == CTR_RL_DROP_FRAMES)
+                CtrLog_Write(CTR_LOG_GAME, "corner: roulette ball %u drop-in done (%u frames)", i + 1,
+                             CTR_RL_DROP_FRAMES);
+        }
+        else if (!seen)
+            sCtrRlDrop[i] = 0xFF;
+        sCtrRlBallSeen[i] = seen;
+    }
+}
+
+/*
+ * hns926 (Cornsmut, Fable): the top screen's pieces from the game, read each
+ * frame from what it has loaded: its wheel icons (with their flash, from the
+ * faded palette) and where they are, its wheel centre, a ball in its drop-in
+ * with its frame, the ball's shadow shape, the credit box and ball counter,
+ * and how far each wheel slot's colour (and the outer edge) is flashing.
+ */
+static bool8 CtrRlSpriteImage(const struct Sprite *sprite, u16 *out, int w, int h)
+{
+    static const u8 sizes[3][4][2] = {
+        {{8, 8}, {16, 16}, {32, 32}, {64, 64}},
+        {{16, 8}, {32, 8}, {32, 16}, {64, 32}},
+        {{8, 16}, {8, 32}, {16, 32}, {32, 64}},
+    };
+    const u8 *vram = (const u8 *)OBJ_VRAM0;
+    const u16 *colours;
+    int sw, sh, x, y;
+
+    if (!sprite->inUse || sprite->oam.shape > 2)
+        return FALSE;
+    sw = sizes[sprite->oam.shape][sprite->oam.size][0];
+    sh = sizes[sprite->oam.shape][sprite->oam.size][1];
+    if (sw != w || sh != h)
+        return FALSE;
+    colours = gPlttBufferFaded + 0x100 + sprite->oam.paletteNum * 16;
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++)
+        {
+            u8 byte = vram[(sprite->oam.tileNum + (y / 8) * (w / 8) + x / 8) * 32 + (y % 8) * 4 + (x % 8) / 2];
+            u8 index = (x & 1) ? byte >> 4 : byte & 15;
+            u16 c = colours[index];
+
+            out[y * w + x] = index == 0 ? 0x0001
+                           : (u16)((c & 31) << 11 | ((c >> 5) & 31) << 6 | ((c >> 10) & 31));
+        }
+    return TRUE;
+}
+
+static u8 CtrRlFlashLevel(u16 offset)
+{
+    u16 a = gPlttBufferFaded[offset], b = gPlttBufferUnfaded[offset];
+    int d = 0;
+
+    for (int shift = 0; shift <= 10; shift += 5)
+    {
+        int e = (int)((a >> shift) & 31) - (int)((b >> shift) & 31);
+
+        d += e < 0 ? -e : e;
+    }
+    return d >= 31 ? 255 : (u8)(d * 255 / 31);
+}
+
+bool CtrRoulette_Top(CtrRouletteTop *out)
+{
+    static u8 sShadow[0x180];
+    static bool8 sShadowRead;
+    u8 i;
+
+    if (!CtrRouletteUp())
+        return false;
+    for (i = 0; i < NUM_ROULETTE_SLOTS; i++)
+    {
+        u8 id = sRoulette->spriteIds[SPR_WHEEL_ICONS + i];
+
+        // hns927: the wheel icons are 16 x 32 sprites (sOam_WheelIcon, turned
+        // by an affine matrix), the Pokemon in their top 16 x 16; hns926 read
+        // them as 16 x 16, which failed, so none showed.
+        static u16 sIcon32[16 * 32];
+
+        out->iconShown[i] = FALSE;
+        if (id < MAX_SPRITES && !gSprites[id].invisible && CtrRlSpriteImage(&gSprites[id], sIcon32, 16, 32))
+        {
+            memcpy(out->icon[i], sIcon32, sizeof(out->icon[i]));
+            out->iconShown[i] = TRUE;
+            out->iconX[i] = gSprites[id].x + gSprites[id].x2 - 116;
+            out->iconY[i] = gSprites[id].y + gSprites[id].y2 - 80;
+        }
+    }
+    out->centreReady = FALSE;
+    for (i = 0; i < MAX_SPRITES; i++)
+        if (gSprites[i].inUse && gSprites[i].callback == SpriteCB_WheelCenter)
+        {
+            out->centreReady = CtrRlSpriteImage(&gSprites[i], out->centre, 64, 64);
+            break;
+        }
+    // hns929 (Fable): the game's screen shake (its sprite offset's y), for
+    // everything on the wheel; and whether Shroomish or Taillow is out
+    // (drawn in front of the balls, as the game's subpriorities have them).
+    out->shakeY = gSpriteCoordOffsetY;
+    out->clearMonShown = FALSE;
+    for (i = 0; i < MAX_SPRITES; i++)
+        if (gSprites[i].inUse && !gSprites[i].invisible
+         && (gSprites[i].template == &sSpriteTemplate_Shroomish || gSprites[i].template == &sSpriteTemplate_Taillow))
+            out->clearMonShown = TRUE;
+    // hns928: every ball the game shows, where it is, whether it is rolling
+    // on its own (its roll callbacks) and its drop-in frame.
+    for (i = 0; i < BALLS_PER_ROUND; i++)
+    {
+        u8 id = sRoulette->spriteIds[SPR_WHEEL_BALLS + i];
+        struct Sprite *ball = id < MAX_SPRITES ? &gSprites[id] : NULL;
+        CtrRouletteBall *b = &out->balls[i];
+
+        b->shown = ball && ball->inUse && !ball->invisible;
+        if (!b->shown)
+            continue;
+        b->x = ball->x + ball->x2 - 116;
+        b->y = ball->y + ball->y2 + gSpriteCoordOffsetY - 80;
+        b->dropFrame = sCtrRlDrop[i] < CTR_RL_DROP_FRAMES ? sCtrRlDrop[i] : 0xFF;
+        b->rolling = ball->callback == SpriteCB_RollBall_Start || ball->callback == SpriteCB_RollBall_Fast
+                  || ball->callback == SpriteCB_RollBall_Medium || ball->callback == SpriteCB_RollBall_Slow
+                  || ball->callback == SpriteCB_RollBall_TryLand
+                  || ball->callback == SpriteCB_RollBall_TryLandAdjacent;
+    }
+    // The game's ball shadow (shadow.png's first frame, 16 x 8: the shadow of
+    // the ball Shroomish knocks up), from its own data; only its shape is
+    // used, drawn dark and see-through as the GBA blends it.
+    if (!sShadowRead)
+    {
+        DecompressDataWithHeaderWram(sShadow_Gfx, sShadow);
+        sShadowRead = TRUE;
+    }
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 16; x++)
+        {
+            u8 byte = sShadow[(x / 8) * 32 + (y % 8) * 4 + (x % 8) / 2];
+
+            out->shadow[y * 16 + x] = ((x & 1) ? byte >> 4 : byte & 15) != 0;
+        }
+    for (u16 p = 0; p < CTR_ROULETTE_HUD_W * CTR_ROULETTE_HUD_H; p++)
+        out->hud[p] = 0x0001;
+    CtrDrawSprite(out->hud, &gSprites[sRoulette->spriteIds[SPR_CREDIT]]);
+    for (i = 0; i < BALLS_PER_ROUND / 2; i++)
+        CtrDrawSprite(out->hud, &gSprites[sRoulette->spriteIds[SPR_BALL_COUNTER + i]]);
+    for (i = 0; i < MAX_COIN_DIGITS; i++)
+        CtrDrawSprite(out->hud, &gSprites[sRoulette->spriteIds[SPR_CREDIT_DIGITS + i]]);
+    for (i = 0; i <= NUM_ROULETTE_SLOTS; i++)
+        out->flash[i] = CtrRlFlashLevel(sFlashData_Colors[i].paletteOffset);
+    return true;
+}
+
+bool CtrRoulette_Up(void)
+{
+    return CtrRouletteUp();
+}
+
+int CtrRoulette_WheelAngle(void)
+{
+    return CtrRouletteUp() ? sRoulette->wheelAngle : 0;
+}
+
+bool CtrRoulette_Hud(uint16_t *out)
+{
+    static u16 sLast[CTR_ROULETTE_HUD_W * CTR_ROULETTE_HUD_H];
+    static bool8 sHave;
+    u16 pic[CTR_ROULETTE_HUD_W * CTR_ROULETTE_HUD_H];
+    u8 i;
+
+    if (!CtrRouletteUp())
+    {
+        sHave = FALSE;
+        return false;
+    }
+    // hns922: a u16 count; with i (a u8) this never ended, 2,560 pixels: the
+    // freeze on entering the roulette (hns918-921).
+    for (u16 p = 0; p < ARRAY_COUNT(pic); p++)
+        pic[p] = 0x0001;
+    CtrDrawSprite(pic, &gSprites[sRoulette->spriteIds[SPR_CREDIT]]);
+    for (i = 0; i < BALLS_PER_ROUND / 2; i++)
+        CtrDrawSprite(pic, &gSprites[sRoulette->spriteIds[SPR_BALL_COUNTER + i]]);
+    for (i = 0; i < MAX_COIN_DIGITS; i++)
+        CtrDrawSprite(pic, &gSprites[sRoulette->spriteIds[SPR_CREDIT_DIGITS + i]]);
+    memcpy(out, pic, sizeof(pic));
+    if (sHave && memcmp(pic, sLast, sizeof(pic)) == 0)
+        return false;
+    memcpy(sLast, pic, sizeof(pic));
+    sHave = TRUE;
+    return true;
+}
+
+bool CtrRoulette_Icons(CtrRouletteIcons *out)
+{
+    u8 k;
+
+    if (!CtrRouletteUp())
+        return false;
+    // The grid's icons: frames 0, 4, 8 and 12 of their sheet (sAnim_GridIcons).
+    for (k = 0; k < NUM_BOARD_POKES; k++)
+        if (!CtrReadIcon(GFXTAG_GRID_ICONS, PALTAG_GRID_ICONS, k * 4, out->poke[k]))
+            return false;
+    out->ballReady = CtrReadIcon(GFXTAG_BALL, PALTAG_BALL, 0, out->ball);
+    // hns917 (Cornsmut): the table's own headers (sSpriteSheet_Headers, 32 x 32,
+    // 16 tiles a frame): the Pokemon in colour, frames 1, 3, 5, 7; the rows'
+    // Poke Balls, frames 8, 9, 10.
+    out->headerReady = TRUE;
+    for (k = 0; k < NUM_BOARD_POKES + NUM_BOARD_COLORS; k++)
+    {
+        u16 frame = k < NUM_BOARD_POKES ? k * 2 + 1 : 8 + (k - NUM_BOARD_POKES);
+
+        if (!CtrReadIconSized(GFXTAG_HEADERS, PALTAG_GRID_ICONS, frame * 16, out->header[k], 32))
+            out->headerReady = FALSE;
+    }
+    // hns924 (Cornsmut, Fable): the game's multiplier graphic, its five
+    // frames (blank, x3, x4, x6, x12; sAnim_Multiplier, 8 tiles each).
+    out->multiplierReady = TRUE;
+    for (k = 0; k < CTR_ROULETTE_MULT_FRAMES; k++)
+        if (!CtrReadFrame(GFXTAG_MULTIPLIER, PALTAG_INTERFACE, k * 8, out->multiplier[k], CTR_ROULETTE_MULT_W,
+                          CTR_ROULETTE_MULT_H))
+            out->multiplierReady = FALSE;
+    return true;
+}
+#endif

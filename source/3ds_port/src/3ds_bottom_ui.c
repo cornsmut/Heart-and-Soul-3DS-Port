@@ -102,6 +102,8 @@
 #include "constants/rtc.h"
 #include "constants/items.h"
 #include "constants/map_types.h"
+#include "constants/weather.h"
+#include "field_weather.h"
 #include "constants/party_menu.h"
 #include "constants/region_map_sections.h"
 #include "constants/rgb.h"
@@ -123,6 +125,8 @@
 #include "3ds_bottom.h"
 #include "3ds_extras.h"
 #include "3ds_bottom_art.h"
+#include "3ds_gamecorner.h"
+#include "3ds_roulette_art.h"
 #include "3ds_input.h"
 #include "3ds_log.h"
 #include "3ds_platform.h"
@@ -2814,6 +2818,13 @@ enum
      * the battle modes, so "mode >= MODE_BATTLE_INFO" means a battle; the
      * tests "mode < MODE_BATTLE_INFO" each say whether it is meant. */
     MODE_BLENDER,
+    /* Game Corner HD: Voltorb Flip's board to touch (3ds_gamecorner.c), its
+     * own page over the whole screen as the blender's is. */
+    MODE_VOLTORB,
+    /* Game Corner HD: the slot machine's control panel (3ds_gamecorner.c). */
+    MODE_SLOTS,
+    /* hns873: the roulette tables' bet grid to touch (roulette.c). */
+    MODE_ROULETTE,
     MODE_BATTLE_INFO,
     MODE_BATTLE_ACTION,
     MODE_BATTLE_MOVE,
@@ -2858,6 +2869,9 @@ typedef struct
     u8 flyBlink;
     u8 clockShown, clockValid, clockRate, clockPhase;
     u16 clockMinute;
+    /* hns900: the bar's icon (CLOCK_ICON_*, 0xFF none) and the game's own
+     * part of the day (gTimeOfDay). */
+    u8 clockIcon, clockPeriod;
     /* Bag: which of the game's is on show, BAG_VIEW_*. */
     u8 bagView;
     /* Trainer card. */
@@ -2907,8 +2921,81 @@ typedef struct
     u16 blScore[4][3];
     u16 blProgress, blRpm, blMaxRpm;
     u8 blName[4][PLAYER_NAME_LENGTH + 1];
+    /* Voltorb Flip (MODE_VOLTORB): the game's state as both screens draw it. */
+    CtrVoltorbFlipView vf;
+    /* The slot machine (MODE_SLOTS): what its panel shows. */
+    CtrSlotsView slots;
+    /* The roulette tables (MODE_ROULETTE): what the grid shows. */
+    CtrRouletteView roul;
     u8 text[256];
 } ViewState;
+
+#include "3ds_clock_icons.h"
+
+/* hns900: the MAP bar's icon and part of the day, and one log line when
+ * either changes. */
+static void MapClockIcon(ViewState *s)
+{
+    static u8 sLoggedIcon = 0xFE, sLoggedPeriod = 0xFE;
+    static const char *const names[CLOCK_ICON_COUNT] = {
+        "morning", "day", "evening", "night", "cloudy", "rain", "thunder", "snow", "fog", "no signal"
+    };
+    u8 period = gTimeOfDay < 4 ? gTimeOfDay : 0xFF;
+    u8 icon = 0xFF;
+
+    switch (gMapHeader.mapType)
+    {
+    case MAP_TYPE_INDOOR:          /* hns902: buildings too (Cornsmut) */
+    case MAP_TYPE_SECRET_BASE:
+    case MAP_TYPE_UNDERGROUND:
+    case MAP_TYPE_UNDERWATER:
+        icon = CLOCK_ICON_NO_SIGNAL;
+        break;
+    default:
+        switch (GetCurrentWeather())
+        {
+        case WEATHER_SUNNY_CLOUDS:
+        case WEATHER_SHADE:
+            icon = CLOCK_ICON_CLOUDY;
+            break;
+        case WEATHER_RAIN:
+        case WEATHER_DOWNPOUR:
+        case WEATHER_ROUTE119_CYCLE:
+        case WEATHER_ROUTE123_CYCLE:
+        case WEATHER_ABNORMAL:
+            icon = CLOCK_ICON_RAIN;
+            break;
+        case WEATHER_RAIN_THUNDERSTORM:
+            icon = CLOCK_ICON_THUNDER;
+            break;
+        case WEATHER_SNOW:
+            icon = CLOCK_ICON_SNOW;
+            break;
+        case WEATHER_FOG_HORIZONTAL:
+        case WEATHER_FOG_DIAGONAL:
+        case WEATHER_FOG:
+        case WEATHER_SANDSTORM:
+        case WEATHER_VOLCANIC_ASH:
+            icon = CLOCK_ICON_FOG;
+            break;
+        default:   /* clear, sunny, drought, falling leaves: the part of the day */
+            icon = period == TIME_MORNING ? CLOCK_ICON_MORNING : period == TIME_EVENING ? CLOCK_ICON_EVENING
+                 : period == TIME_NIGHT ? CLOCK_ICON_NIGHT : CLOCK_ICON_DAY;
+            break;
+        }
+        break;
+    }
+    s->clockIcon = icon;
+    s->clockPeriod = period;
+    if (icon != sLoggedIcon || period != sLoggedPeriod)
+    {
+        sLoggedIcon = icon;
+        sLoggedPeriod = period;
+        CtrLog_Write(CTR_LOG_VIDEO, "map clock bar: %s icon, period %u (map type %u, weather %u)",
+                     icon < CLOCK_ICON_COUNT ? names[icon] : "no", (unsigned)period,
+                     (unsigned)gMapHeader.mapType, (unsigned)GetCurrentWeather());
+    }
+}
 
 /* Which of the game's bag is on show. */
 enum { BAG_VIEW_NONE, BAG_VIEW_SECTION, BAG_VIEW_WHOLE };
@@ -3118,9 +3205,23 @@ enum
     HIT_MAP = 0x90,
     HIT_GAME_MENU = 0xA0,  /* + entry of the game's own start menu */
     HIT_BLEND = 0xB0,      /* the Berry Blender's BLEND: A, at the touch */
+    HIT_VF_BOARD,          /* Voltorb Flip's cards (the card from where) */
+    HIT_VF_MEMO,           /* + Voltorb Flip's memo button, from the top */
+    HIT_VF_ERASER = HIT_VF_MEMO + 4,   /* the notepad's eraser: on or off */
+    HIT_VF_CLEAR,                      /* the notepad wiped */
+    HIT_SLOT_BET,                      /* the slot machine's BET +1 */
+    HIT_SLOT_SPIN,                     /* its SPIN */
+    HIT_SLOT_STOP,                     /* the STOP lit (the reel turning) */
+    HIT_SLOT_QUIT,                     /* its QUIT */
+    HIT_SLOT_PAYOUTS,                  /* its PAYOUTS (the game's SELECT) */
     HIT_OPTION = 0xC0,     /* + option row; +HIT_OPTION_BACK for the left arrow */
     HIT_PAGE = 0xE0,       /* + OPTIONS page tab */
+    HIT_RL_CELL = 0xE9,    /* + a roulette selection id (1-19): a header or square */
+    HIT_RL_BET = HIT_RL_CELL + CTR_ROULETTE_IDS, /* the roulette's BET (the game's A) */
+    HIT_RL_ANY,            /* the felt while the game waits for A */
 };
+_Static_assert(HIT_PAGE + CTR_EXTRAS_PAGES <= HIT_RL_CELL + 1, "the roulette's hit ids run into the page tabs'");
+_Static_assert(HIT_RL_ANY < HIT_NONE, "the roulette's hit ids run into HIT_NONE");
 /* More than there are option rows, so a row and a left arrow never share an id. */
 #define HIT_OPTION_BACK 16
 
@@ -3231,6 +3332,24 @@ static u8 CurrentMode(void)
     if (sPartyMenuCallback && gMain.callback2 == sPartyMenuCallback)
         return MODE_PARTY_MENU;
     {
+        CtrVoltorbFlipView vf;
+
+        if (CtrVoltorbFlip_View(&vf))
+            return MODE_VOLTORB;
+    }
+    {
+        CtrSlotsView slots;
+
+        if (CtrSlots_View(&slots))
+            return MODE_SLOTS;
+    }
+    {
+        CtrRouletteView roul;
+
+        if (CtrRoulette_View(&roul))
+            return MODE_ROULETTE;
+    }
+    {
         u8 n, self;
         u16 items[4], scores[4][3], progress, rpm, maxRpm;
         u8 names[4][PLAYER_NAME_LENGTH + 1];
@@ -3262,6 +3381,8 @@ static struct
     /* Opened by CtrBottom_KeepWorld: a game screen is on its way. */
     bool8 awaitMenu;
     u16 frames, away;
+    /* hns914: frames waited, back home, on the weather's fade in (2 s at most). */
+    u16 weatherWait;
 } sSession;
 
 static void BeginSession(bool8 battle)
@@ -3272,7 +3393,7 @@ static void BeginSession(bool8 battle)
     sSession.entered = FALSE;
     sSession.awaitMenu = FALSE;
     sSession.battle = battle;
-    sSession.frames = sSession.away = 0;
+    sSession.frames = sSession.away = sSession.weatherWait = 0;
 }
 
 /*
@@ -3307,7 +3428,13 @@ static bool8 UpdateSession(u8 mode, bool8 planRunning)
          * from) starts a frame after the fade out: not the session's end. */
         if (sSession.awaitMenu && !sSession.entered && sSession.frames < 180)
             return TRUE;
-        if ((sSession.entered || (!planRunning && sSession.frames > 30)) && !gPaletteFade.active)
+        /* hns914: and the weather's own fade in (rain, fog, shade, drought
+         * fade the field in through the weather, not gPaletteFade): released
+         * before it ended, the top screen showed a black frame or more
+         * (Cornsmut's video, fog in Violet City, backing out of the bag,
+         * Pokegear or party). */
+        if ((sSession.entered || (!planRunning && sSession.frames > 30)) && !gPaletteFade.active
+         && (gMain.inBattle || IsWeatherNotFadingIn() || ++sSession.weatherWait > 120))
         {
             sSession.active = FALSE;
             CtrLog_Write(CTR_LOG_VIDEO, "bottom screen: hidden menu session over");
@@ -4059,6 +4186,8 @@ static void ReadOptionValues(u8 options[OPTION_ROWS])
     options[OPT_VOXEL_BATTLE] = CtrSettings_VoxelBattle();
 }
 
+static bool8 RouletteIconsReady(void);
+
 static void Snapshot(ViewState *s, u8 mode, u8 pressed)
 {
     memset(s, 0, sizeof(*s));
@@ -4126,6 +4255,21 @@ static void Snapshot(ViewState *s, u8 mode, u8 pressed)
         s->gmCount = CtrStartMenu_GameMenu(s->gmNames, GAME_MENU_MAX, &s->gmCursor, s->gmFloor, sizeof(s->gmFloor));
         s->gmFrame = s->gmCount ? gSaveBlock2Ptr->optionsWindowFrameType : 0;
     }
+    if (mode == MODE_VOLTORB && !CtrVoltorbFlip_View(&s->vf))
+        memset(&s->vf, 0, sizeof(s->vf));
+    if (mode == MODE_SLOTS && !CtrSlots_View(&s->slots))
+        memset(&s->slots, 0, sizeof(s->slots));
+    if (mode == MODE_ROULETTE)
+    {
+        if (!CtrRoulette_View(&s->roul))
+            memset(&s->roul, 0, sizeof(s->roul));
+        s->roul.iconsReady = RouletteIconsReady();
+    }
+    if (mode == MODE_SLOTS)
+    {
+        s->slots.bulbs = gCtrSlotBulbs;
+        s->slots.buttons = gCtrSlotWinButtons;
+    }
     if (mode == MODE_BLENDER)
     {
         bool8 done = FALSE;
@@ -4192,6 +4336,7 @@ static void Snapshot(ViewState *s, u8 mode, u8 pressed)
                     s->clockPhase = CtrEncounters_Phase(seconds);
                 }
             }
+            MapClockIcon(s);
             break;
         case SCR_POKEMON:
             /* The game's party menu is drawn by the compositor. */
@@ -4642,37 +4787,61 @@ static void DrawRegionName(const ViewState *s)
               picked ? TXT_WHITE : TXT_DARK, picked ? sLook.chosenShadow : TXT_LIGHT);
 }
 
+/*
+ * hns900 (Cornsmut, with Fable's layout): the bar across its whole width. Left,
+ * 6 px in: an icon for the weather, or for the part of the day when the sky
+ * is clear; no signal indoors and underground. Centre: the game's own word
+ * for the part of the day (gTimeOfDay, the hours in constants/rtc.h). Right,
+ * 6 px in: the time, 12-hour in English, then the clock's speed as before.
+ * No date. Drawn again only when one of these changes (DirtyRect: the bar).
+ */
 static void DrawMapClock(const ViewState *s)
 {
-    static const char *const phases[] = {
+    static const char *const periods[] = {
         CTR_TEXT("MORNING", "MAÑANA", "MATIN", "MATTINA"), CTR_TEXT("DAY", "DÍA", "JOUR", "GIORNO"),
         CTR_TEXT("EVENING", "TARDE", "SOIR", "SERA"), CTR_TEXT("NIGHT", "NOCHE", "NUIT", "NOTTE")
     };
-    char time[8], speed[8];
+    char right[24];
     int top = CLOCK_Y, bottom = CLOCK_Y + CLOCK_H;
+    int inL = CLOCK_X + 1, inR = CLOCK_X + CLOCK_W - 1;
 
     if (s->inBattle)
         return;
     DrawPlate(CLOCK_X, top, CLOCK_W, CLOCK_H, &sLook.plate, 0, FALSE);
+    if (s->clockIcon < CLOCK_ICON_COUNT)
+    {
+        const u16 *rows = sClockIcons[s->clockIcon];
+        int x0 = inL + 6, y0 = top + (CLOCK_H - CLOCK_ICON_H) / 2;
+
+        for (int y = 0; y < CLOCK_ICON_H; ++y)
+            for (int x = 0; x < CLOCK_ICON_W; ++x)
+                if (rows[y] & (1u << (CLOCK_ICON_W - 1 - x)))
+                    Put(x0 + x, y0 + y, TXT_DARK);
+    }
+    if (s->clockPeriod < ARRAY_COUNT(periods))
+        DrawStrIn(&sSmall, Ascii(periods[s->clockPeriod]), inL, inR, top, bottom, TXT_DARK, TXT_LIGHT);
     if (s->clockValid)
     {
-        snprintf(time, sizeof(time), "%02u:%02u", s->clockMinute / 60u, s->clockMinute % 60u);
-        snprintf(speed, sizeof(speed), "%uX", s->clockRate);
+        unsigned h = s->clockMinute / 60u, m = s->clockMinute % 60u;
+        int n;
+
+        if (CTR_TEXT(1, 0, 0, 0))
+            n = snprintf(right, sizeof(right), "%u:%02u %s", h % 12u ? h % 12u : 12u, m, h < 12u ? "AM" : "PM");
+        else
+            n = snprintf(right, sizeof(right), "%02u:%02u", h, m);
+        if (s->clockShown && n > 0 && n < (int)sizeof(right))
+            snprintf(right + n, sizeof(right) - n, "  %uX", s->clockRate);
     }
     else
     {
-        strcpy(time, "--:--");
-        strcpy(speed, "--");
+        strcpy(right, s->clockShown ? "--:--  --" : "--:--");
     }
-    DrawStrIn(&sSmall, Ascii(time), CLOCK_X + 4, CLOCK_X + 65, top, bottom, TXT_DARK, TXT_LIGHT);
-    if (!s->clockShown)
-        return;
-    unsigned phase = s->clockPhase == CTR_TIME_NIGHT ? 3u
-                   : s->clockPhase == CTR_TIME_MORNING ? 0u
-                   : s->clockMinute >= 16u * 60u ? 2u : 1u;
-    DrawStrIn(&sSmall, Ascii(s->clockValid ? phases[phase] : "--"),
-              CLOCK_X + 66, CLOCK_X + 168, top, bottom, TXT_DARK, TXT_LIGHT);
-    DrawStrIn(&sSmall, Ascii(speed), CLOCK_X + 169, CLOCK_X + CLOCK_W - 4, top, bottom, TXT_DARK, TXT_LIGHT);
+    {
+        const u8 *text = Ascii(right);
+        int w = StrWidth(&sSmall, text), x1 = inR - 6;
+
+        DrawStrIn(&sSmall, text, x1 - w, x1, top, bottom, TXT_DARK, TXT_LIGHT);
+    }
 }
 
 /* The player's mark and a picked cell's cursor, inside the window. */
@@ -7407,6 +7576,874 @@ static void DrawBlender(const ViewState *s)
     }
 }
 
+/*
+ * Game Corner HD: Voltorb Flip's notepad (Cornsmut's choice, 2026-12-12).
+ * The paper on the bottom screen is for the stylus: a drag draws, ERASER rubs
+ * out, CLEAR wipes it. The ink is the port's own bitmap - never saved, wiped
+ * when Voltorb Flip is left (a new board is a new visit) - and touches none
+ * of the game's state. While writing, only the pixels a stroke covers are
+ * drawn and sent to the screen; the page is redrawn whole on CLEAR alone.
+ */
+#define PAD_X0 19
+#define PAD_Y0 64
+#define PAD_X1 230
+#define PAD_Y1 200
+#define PAD_W (PAD_X1 - PAD_X0)
+#define PAD_H (PAD_Y1 - PAD_Y0)
+#define PAD_BTN_Y 204
+#define PAD_BTN_H 18
+#define PAD_INK 0x2104   /* dark grey in RGB565 */
+static u8 sInk[PAD_W * PAD_H];
+static u16 sPadBase[W * H];   /* the page as drawn, under the ink */
+static bool8 sPadBaseValid, sInkAny, sEraser, sPadStroke, sPadOn, sPadTimeNext;
+static int sPadLastX, sPadLastY;
+static unsigned sPadStrokes, sPadClears;
+
+static bool8 InPad(int x, int y)
+{
+    return x >= PAD_X0 && x < PAD_X1 && y >= PAD_Y0 && y < PAD_Y1;
+}
+
+/* The pen (2 x 2) or the eraser (8 x 8) at (x, y): the bitmap and the canvas. */
+static void PadBrush(int x, int y, int *bx0, int *by0, int *bx1, int *by1)
+{
+    int size = sEraser ? 8 : 2, x0 = x - size / 2, y0 = y - size / 2;
+
+    for (int py = y0; py < y0 + size; ++py)
+        for (int px = x0; px < x0 + size; ++px)
+        {
+            int i;
+
+            if (!InPad(px, py))
+                continue;
+            i = (py - PAD_Y0) * PAD_W + (px - PAD_X0);
+            sInk[i] = !sEraser;
+            sCanvas[px * H + H - 1 - py] = sEraser ? sPadBase[px * H + H - 1 - py] : PAD_INK;
+            if (px < *bx0) *bx0 = px;
+            if (py < *by0) *by0 = py;
+            if (px + 1 > *bx1) *bx1 = px + 1;
+            if (py + 1 > *by1) *by1 = py + 1;
+        }
+    if (!sEraser)
+        sInkAny = TRUE;
+}
+
+/* A stroke from the last point to (x, y), joined so a fast one is no row of
+ * dots; only its rectangle goes to the screen. */
+static void PadLine(int x, int y)
+{
+    int x0 = sPadLastX, y0 = sPadLastY, dx = abs(x - x0), dy = -abs(y - y0);
+    int sx = x0 < x ? 1 : -1, sy = y0 < y ? 1 : -1, err = dx + dy;
+    int bx0 = W, by0 = H, bx1 = 0, by1 = 0;
+
+    if (!sPadBaseValid)
+        return;
+    /* hns841: the step's test taken once (e2), before err changes; hns840
+     * tested err again after moving across, and a slanted stroke could step
+     * past its end and never stop (Cornsmut's New 3DS XL froze on the
+     * first stroke). The guard is no more than a stroke can be long. */
+    for (int guard = 0; guard < 2 * (W + H); ++guard)
+    {
+        int e2;
+
+        PadBrush(x0, y0, &bx0, &by0, &bx1, &by1);
+        if (x0 == x && y0 == y)
+            break;
+        e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+    sPadLastX = x;
+    sPadLastY = y;
+    if (bx0 < bx1 && by0 < by1)
+        CtrBottom_BlitRect(sCanvas, bx0, by0, bx1, by1);
+}
+
+static void PadClear(void)
+{
+    memset(sInk, 0, sizeof(sInk));
+    sInkAny = FALSE;
+}
+
+/* Voltorb Flip left: the notes go with it, and the count to the log. */
+static void PadLeave(void)
+{
+    if (!sPadOn)
+        return;
+    CtrLog_Write(CTR_LOG_INPUT, "bottom screen: voltorb flip notepad off, %u strokes drawn, %u times cleared",
+                 sPadStrokes, sPadClears);
+    PadClear();
+    sPadOn = sEraser = sPadStroke = sPadBaseValid = FALSE;
+    sPadStrokes = sPadClears = 0;
+}
+
+/*
+ * Game Corner HD: Voltorb Flip's page (3ds_gamecorner.c draws the art): the
+ * coins, the notepad and its ERASER and CLEAR, the memo buttons; "Quit the
+ * game?" asked over it, YES and NO under it.
+ */
+static void DrawVoltorb(const ViewState *s)
+{
+    uint64_t start = CtrPlatform_Ticks();
+
+    /* hns845: this page is drawn whole whatever was asked. The art under
+     * it (CtrGameCorner_DrawBottom) repaints all of the canvas, so a redraw
+     * of one button's rectangle left ERASER, CLEAR and the rest of the
+     * canvas without what is drawn over the art, and the other screen
+     * buffer, brought up to date from it, showed them gone for a frame
+     * (Cornsmut's video: ERASER and CLEAR flashed as a memo button was
+     * pressed). The clip opened to the whole screen is sent whole too. */
+    sClipX0 = sClipY0 = 0;
+    sClipX1 = W;
+    sClipY1 = H;
+    if (!sPadOn)
+    {
+        sPadOn = TRUE;
+        CtrLog_Write(CTR_LOG_INPUT, "bottom screen: voltorb flip notepad on");
+    }
+    CtrGameCorner_DrawBottom(sCanvas, W, H, &s->vf);
+    {
+        int bw = (PAD_X1 - PAD_X0 - 6) / 2;
+        const u8 *eraser = Ascii(CTR_TEXT("ERASER", "BORRAR", "GOMME", "GOMMA"));
+        const u8 *clear = Ascii(CTR_TEXT("CLEAR", "LIMPIAR", "EFFACER", "PULISCI"));
+
+        int pe = s->pressed == HIT_VF_ERASER, pc = s->pressed == HIT_VF_CLEAR;
+
+        /* hns872 (Cornsmut's photo: the words sat low on their buttons): each
+         * word centred on its button's face, across by its pixels and down
+         * by the capitals' band (the face: below the top edge, above the
+         * shaded lip; a pressed button's face is a pixel lower). */
+        DrawPlate(PAD_X0, PAD_BTN_Y, bw, PAD_BTN_H, sEraser ? &sLook.chosen : &sLook.plate, 0, pe);
+        DrawStrIn(&sSmall, eraser, PAD_X0, PAD_X0 + bw, PAD_BTN_Y + 1 + pe, PAD_BTN_Y + PAD_BTN_H - 3 + pe, TXT_DARK,
+                  TXT_LIGHT);
+        DrawPlate(PAD_X1 - bw, PAD_BTN_Y, bw, PAD_BTN_H, &sLook.plate, 0, pc);
+        DrawStrIn(&sSmall, clear, PAD_X1 - bw, PAD_X1, PAD_BTN_Y + 1 + pc, PAD_BTN_Y + PAD_BTN_H - 3 + pc, TXT_DARK,
+                  TXT_LIGHT);
+        if (s->vf.phase == CTR_VF_PLAY)
+        {
+            AddHit(PAD_X0, PAD_BTN_Y, bw, PAD_BTN_H, HIT_VF_ERASER);
+            AddHit(PAD_X1 - bw, PAD_BTN_Y, bw, PAD_BTN_H, HIT_VF_CLEAR);
+        }
+    }
+    /* The page under the ink, kept for the eraser; then the ink on it. */
+    if (ClipIsFull())
+    {
+        memcpy(sPadBase, sCanvas, sizeof(sPadBase));
+        sPadBaseValid = TRUE;
+    }
+    /* hns843: the ink into the whole canvas, not only the redraw's clip.
+     * CtrGameCorner_DrawBottom repaints all of the canvas whatever the clip,
+     * so a button pressed (a redraw of its rectangle alone) left the paper
+     * without its ink outside that rectangle; the other screen buffer was
+     * brought up to date from it and the notes vanished for a frame
+     * (Cornsmut's video: the sheet flashed blank on each memo button). */
+    if (sInkAny)
+        for (int y = PAD_Y0; y < PAD_Y1; ++y)
+            for (int x = PAD_X0; x < PAD_X1; ++x)
+                if (sInk[(y - PAD_Y0) * PAD_W + (x - PAD_X0)])
+                    sCanvas[x * H + H - 1 - y] = PAD_INK;
+    if (sPadTimeNext)
+    {
+        sPadTimeNext = FALSE;
+        CtrLog_Write(CTR_LOG_INPUT, "bottom screen: voltorb flip notepad drawn whole in %.2f ms",
+                     CtrPlatform_TickMs(CtrPlatform_Ticks() - start));
+    }
+    if (s->vf.phase == CTR_VF_PLAY)
+    {
+        for (int i = 0; i < 4; ++i)
+            AddHit(CTR_VF_MEMO_X - CTR_VF_MEMO_R - 2, gCtrVfMemoY[i] - CTR_VF_MEMO_R - 2,
+                   2 * CTR_VF_MEMO_R + 4, 2 * CTR_VF_MEMO_R + 4, HIT_VF_MEMO + i);
+    }
+    else if (s->vf.phase == CTR_VF_QUIT)
+    {
+        const u8 *ask = Ascii(CTR_TEXT("Quit the game?", "¿Dejar el juego?", "Quitter le jeu ?", "Smettere di giocare?"));
+        int pw = 120, ph = 40, py = 150, gap = 16, x0 = (W - 2 * pw - gap) / 2;
+
+        ShadeRect(0, 0, W, H);
+        DrawPlate(30, 70, W - 60, 50, &sLook.plate, 0, FALSE);
+        DrawStrCentered(&sNormal, ask, W / 2, 86, TXT_DARK, TXT_LIGHT);
+        /* The plate lit is where the game's cursor is (left and right move it). */
+        DrawPlate(x0, py, pw, ph, s->vf.quitCursor == 0 ? &sLook.chosen : &sLook.plate, 0, s->pressed == HIT_YES);
+        DrawStrCentered(&sNormal, gText_Yes, x0 + pw / 2, py + 12 + (s->pressed == HIT_YES), TXT_DARK, TXT_LIGHT);
+        AddHit(x0, py, pw, ph, HIT_YES);
+        DrawPlate(x0 + pw + gap, py, pw, ph, s->vf.quitCursor == 1 ? &sLook.chosen : &sLook.plate, 0,
+                  s->pressed == HIT_NO);
+        DrawStrCentered(&sNormal, gText_No, x0 + pw + gap + pw / 2, py + 12 + (s->pressed == HIT_NO), TXT_DARK, TXT_LIGHT);
+        AddHit(x0 + pw + gap, py, pw, ph, HIT_NO);
+    }
+    /* hns846: the game's fade to and from black over all of the page -
+     * ERASER, CLEAR and the ink too, which were drawn after the art's own
+     * fade and stayed bright as the rest went dark (Cornsmut's video). */
+    if (s->vf.fade)
+    {
+        int k = 16 - (s->vf.fade > 16 ? 16 : s->vf.fade);
+
+        for (int i = 0; i < W * H; ++i)
+        {
+            u16 c = sCanvas[i];
+            u16 r = (u16)(((c >> 11) & 31) * k / 16), g = (u16)(((c >> 5) & 63) * k / 16), b = (u16)((c & 31) * k / 16);
+
+            sCanvas[i] = (u16)(r << 11 | g << 5 | b);
+        }
+    }
+}
+
+/*
+ * Game Corner HD: the slot machine's control panel (hns860). CREDIT and BET;
+ * BET, SPIN, the three STOPs (the one lit is the reel turning), PAYOUTS (the
+ * game's SELECT: its payout panel on the top screen; CLOSE while it is up)
+ * and QUIT. Each button is the game's own button for that frame
+ * (CtrSlots_Tap); one that does nothing now is dimmed. "Quit playing?" asked
+ * over it, YES and NO. The marquee's bulbs flash with the top screen's: when
+ * only they changed, only their strip is drawn (the clip is that strip).
+ */
+static void DrawSlots(const ViewState *s)
+{
+    const CtrSlotsView *v = &s->slots;
+    uint64_t start = CtrPlatform_Ticks();
+    static bool8 sTimed;
+    bool8 strip = sClipX0 == 0 && sClipX1 == W && sClipY0 == 0 && sClipY1 <= CTR_SLOT_BULB_H;
+    u8 pressed = 0xFF;
+    int x, y, w, h;
+
+    if (!strip)
+    {
+        sClipX0 = sClipY0 = 0;
+        sClipX1 = W;
+        sClipY1 = H;
+    }
+    if (s->pressed == HIT_SLOT_BET)
+        pressed = CTR_SLOT_TAP_BET;
+    else if (s->pressed == HIT_SLOT_SPIN)
+        pressed = CTR_SLOT_TAP_SPIN;
+    else if (s->pressed == HIT_SLOT_STOP)
+        pressed = CTR_SLOT_TAP_STOP;
+    else if (s->pressed == HIT_SLOT_QUIT)
+        pressed = CTR_SLOT_TAP_QUIT;
+    else if (s->pressed == HIT_SLOT_PAYOUTS)
+        pressed = CTR_SLOT_TAP_PAYOUTS;
+    else if (s->pressed == HIT_YES)
+        pressed = CTR_SLOT_TAP_YES;
+    else if (s->pressed == HIT_NO)
+        pressed = CTR_SLOT_TAP_NO;
+    if (strip)
+        CtrGameCorner_DrawSlotBulbs(sCanvas, W, H, v->bulbs);
+    else
+        CtrGameCorner_DrawSlots(sCanvas, W, H, v, pressed);
+
+    /* The two counters on their plaques (the clip keeps them off the strip). */
+    {
+        static const char *const labels[2] = {"CREDIT", "BET"};
+        unsigned values[2] = {v->coins, v->bet};
+
+        for (int i = 0; i < 2; ++i)
+        {
+            char number[8];
+
+            snprintf(number, sizeof(number), "%u", values[i]);
+            DrawStr(&sSmall, Ascii(labels[i]), 16 + i * 152 + 8, 28, TXT_DARK, TXT_LIGHT);
+            DrawStrRight(&sNormal, Ascii(number), 16 + i * 152 + 128, 26, TXT_DARK, TXT_LIGHT);
+        }
+    }
+
+    /* hns861: BET and SPIN lie under the quit prompt: their words are not
+     * drawn over it. */
+    CtrGameCorner_SlotButton(CTR_SLOT_TAP_BET, 0, &x, &y, &w, &h);
+    if (v->phase != CTR_SLOT_QUIT)
+        DrawStrCentered(&sNormal, Ascii("BET"), x + w / 2, y + 15 + (pressed == CTR_SLOT_TAP_BET), TXT_WHITE,
+                        TXT_DARK);
+    if (v->phase == CTR_SLOT_BET && v->coins && v->bet < 3)
+        AddHit(x, y, w, h, HIT_SLOT_BET);
+    CtrGameCorner_SlotButton(CTR_SLOT_TAP_SPIN, 0, &x, &y, &w, &h);
+    if (v->phase != CTR_SLOT_QUIT)
+        DrawStrCentered(&sNormal, Ascii("SPIN"), x + w / 2, y + 15 + (pressed == CTR_SLOT_TAP_SPIN), TXT_WHITE,
+                        TXT_DARK);
+    if (v->phase == CTR_SLOT_BET && v->bet)
+        AddHit(x, y, w, h, HIT_SLOT_SPIN);
+    CtrGameCorner_SlotButton(CTR_SLOT_TAP_PAYOUTS, 0, &x, &y, &w, &h);
+    DrawStrCentered(&sSmall, Ascii(v->phase == CTR_SLOT_INFO ? "CLOSE" : "PAYOUTS"), x + w / 2,
+                    y + 6 + (pressed == CTR_SLOT_TAP_PAYOUTS), TXT_WHITE, TXT_DARK);
+    if (v->phase == CTR_SLOT_BET || (v->phase == CTR_SLOT_INFO && v->infoReady))
+        AddHit(x, y, w, h, HIT_SLOT_PAYOUTS);
+    CtrGameCorner_SlotButton(CTR_SLOT_TAP_QUIT, 0, &x, &y, &w, &h);
+    DrawStrCentered(&sSmall, Ascii("QUIT"), x + w / 2, y + 6 + (pressed == CTR_SLOT_TAP_QUIT), TXT_WHITE, TXT_DARK);
+    if (v->phase == CTR_SLOT_BET)
+        AddHit(x, y, w, h, HIT_SLOT_QUIT);
+    if (v->phase == CTR_SLOT_STOP && v->reel < 3)
+    {
+        CtrGameCorner_SlotButton(CTR_SLOT_TAP_STOP, v->reel, &x, &y, &w, &h);
+        AddHit(x, y, w, h, HIT_SLOT_STOP);
+    }
+
+    if (v->phase == CTR_SLOT_QUIT)
+    {
+        const u8 *ask = Ascii(CTR_TEXT("Quit playing?", "¿Dejar de jugar?", "Arrêter de jouer ?", "Smettere di giocare?"));
+
+        DrawStrCentered(&sNormal, ask, W / 2, 92, TXT_DARK, TXT_LIGHT);
+        CtrGameCorner_SlotButton(CTR_SLOT_TAP_YES, 0, &x, &y, &w, &h);
+        DrawStrCentered(&sNormal, gText_Yes, x + w / 2, y + 11 + (pressed == CTR_SLOT_TAP_YES),
+                        v->quitCursor == 0 ? TXT_WHITE : TXT_LIGHT, TXT_DARK);
+        AddHit(x, y, w, h, HIT_YES);
+        CtrGameCorner_SlotButton(CTR_SLOT_TAP_NO, 0, &x, &y, &w, &h);
+        DrawStrCentered(&sNormal, gText_No, x + w / 2, y + 11 + (pressed == CTR_SLOT_TAP_NO),
+                        v->quitCursor == 1 ? TXT_WHITE : TXT_LIGHT, TXT_DARK);
+        AddHit(x, y, w, h, HIT_NO);
+    }
+    /* The game's fade to and from black over what was drawn (the clip). */
+    if (v->fade)
+    {
+        int k = 16 - (v->fade > 16 ? 16 : v->fade);
+
+        for (int cx = sClipX0; cx < sClipX1; ++cx)
+            for (int cy = sClipY0; cy < sClipY1; ++cy)
+            {
+                u16 *p = &sCanvas[cx * H + H - 1 - cy];
+                u16 c = *p;
+                u16 r = (u16)(((c >> 11) & 31) * k / 16), g = (u16)(((c >> 5) & 63) * k / 16),
+                    b = (u16)((c & 31) * k / 16);
+
+                *p = (u16)(r << 11 | g << 5 | b);
+            }
+    }
+    if (!sTimed && !strip)
+    {
+        sTimed = TRUE;
+        CtrLog_Write(CTR_LOG_INPUT, "bottom screen: slot panel on, drawn whole in %.2f ms",
+                     CtrPlatform_TickMs(CtrPlatform_Ticks() - start));
+    }
+}
+
+/*
+ * hns873: the roulette tables (Fable's layout, claude/ROULETTE_3DS_LAYOUT.md):
+ * on Cornsmut's felt, CREDIT and BALL, the bet grid (four Pokémon columns,
+ * three colour rows, twelve squares) with each selection's multiplier from
+ * the game, PAYS and BET; YES and NO in their place for "Keep playing?". A
+ * header or square tapped is the game's selection (CtrRoulette_Select), BET
+ * is its A; while the game waits for A a tap anywhere is A. The icons are the
+ * game's own, read from the graphics it has loaded (CtrRoulette_Icons); the
+ * letters W A S M if they could not be read. Drawn whole on entry; after
+ * that only what changed (RouletteDirty).
+ */
+#define NUM_RL_POKES 4
+static CtrRouletteIcons sRlIcons;
+static bool8 sRlIconsOk, sRlPanelLogged;
+
+static bool8 RouletteIconsReady(void)
+{
+    /* hns917: read again until the table's headers are in as well; 2 when
+     * they are, so the panel is drawn whole again when they come in. */
+    /* hns924: bits: 1 the grid's icons, 2 the table's headers, 4 the
+     * game's multiplier graphic; read again until all are in. */
+    if (!sRlIconsOk || !sRlIcons.headerReady || !sRlIcons.multiplierReady)
+        sRlIconsOk = CtrRoulette_Icons(&sRlIcons);
+    return sRlIconsOk ? (1 | (sRlIcons.headerReady ? 2 : 0) | (sRlIcons.multiplierReady ? 4 : 0)) : 0;
+}
+
+/* hns924: the grid, and the game's message pop-up over its middle (inside
+ * the felt, clear of the rail and of YES / NO). */
+#define RL_GRID_Y 26
+#define RL_ROW_H 40
+#define RL_GRID_BOTTOM (RL_GRID_Y + 28 + 3 * RL_ROW_H)
+#define RL_POP_X 30
+#define RL_POP_W 260
+#define RL_POP_H 46
+#define RL_POP_Y ((RL_GRID_Y + RL_GRID_BOTTOM - RL_POP_H) / 2)
+
+/* Where a roulette piece is (HIT_RL_*): x, y, w, h. */
+static void RouletteBox(u8 hit, int *x, int *y, int *w, int *h)
+{
+    /* hns925: >= so the corner (id 0) has its box too. With > it had none
+     * (0, 0, 0, 0): since hns915 the corner's x, and in hns924 the game's
+     * multiplier, were drawn at the screen's top left, half off it. */
+    if (hit >= HIT_RL_CELL && hit < HIT_RL_CELL + CTR_ROULETTE_IDS)
+    {
+        int id = hit - HIT_RL_CELL, row = id / 5, col = id % 5;
+
+        /* hns924 (Cornsmut, Fable): the message strip above the grid is gone
+         * (messages pop up over the grid); the grid starts at y 26, 4 px
+         * clear of the rail, and its three rows are 40 high (were 32). */
+        /* hns933 (Cornsmut): the corner 52 wide (was 44) and the squares 54
+         * (were 56), the grid's edges where they were, so the game's x12 fits
+         * the corner at 2x. */
+        *x = col == 0 ? 26 : 78 + 54 * (col - 1);
+        *w = col == 0 ? 52 : 54;
+        *y = row == 0 ? RL_GRID_Y : RL_GRID_Y + 28 + RL_ROW_H * (row - 1);
+        *h = row == 0 ? 28 : RL_ROW_H;
+        return;
+    }
+    switch (hit)
+    {
+    case HIT_RL_BET: case HIT_NO:  *x = 164; *y = 180; *w = 130; *h = 34; return;
+    case HIT_YES:                  *x = 26;  *y = 180; *w = 130; *h = 34; return;
+    default:                       *x = *y = *w = *h = 0; return;
+    }
+}
+
+#define RL_CREDIT_X 26
+#define RL_BALL_X 164
+#define RL_PLAQUE_Y 26
+#define RL_PLAQUE_W 130
+#define RL_PLAQUE_H 20
+
+static void RouletteFelt(void)
+{
+    for (int x = sClipX0; x < sClipX1; ++x)
+    {
+        u16 *p = sDst + x * H + (H - sClipY1);
+
+        for (int y = sClipY1 - 1; y >= sClipY0; --y)
+            *p++ = sRouletteFelt[y * ROULETTE_FELT_W + x];
+    }
+}
+
+static u16 RlShade(u16 c, int num, int den)
+{
+    int r = (c >> 11) * num / den, g = ((c >> 5) & 63) * num / den, b = (c & 31) * num / den;
+
+    return (u16)((r > 31 ? 31 : r) << 11 | (g > 63 ? 63 : g) << 5 | (b > 31 ? 31 : b));
+}
+
+static void RouletteIcon(const u16 *icon, int x, int y, bool8 dim)
+{
+    for (int j = 0; j < CTR_ROULETTE_ICON; ++j)
+        for (int i = 0; i < CTR_ROULETTE_ICON; ++i)
+        {
+            u16 c = icon[j * CTR_ROULETTE_ICON + i];
+
+            if (c != 0x0001)
+                Put(x + i, y + j, dim ? RlShade(c, 2, 5) : c);
+        }
+}
+
+/* hns917: one of the table's 32 x 32 headers, centred in a cell and kept
+ * inside it (its picture is about 19 x 19 in the middle). */
+static void RouletteHeader(const u16 *icon, int x, int y, int w, int h, bool8 dim)
+{
+    int ox = x + (w - CTR_ROULETTE_HEADER) / 2, oy = y + (h - CTR_ROULETTE_HEADER) / 2;
+
+    for (int j = 0; j < CTR_ROULETTE_HEADER; ++j)
+        for (int i = 0; i < CTR_ROULETTE_HEADER; ++i)
+        {
+            u16 c = icon[j * CTR_ROULETTE_HEADER + i];
+            int px = ox + i, py = oy + j;
+
+            if (c != 0x0001 && px > x && px < x + w - 1 && py > y && py < y + h - 1)
+                Put(px, py, dim ? RlShade(c, 2, 5) : c);
+        }
+}
+
+/* hns913: the last square a selection covers: a column's header (1-4) its
+ * bottom square, a row's header (5, 10, 15) its rightmost; a square itself. */
+static u8 RouletteSelectionEnd(u8 sel)
+{
+    if (sel >= 1 && sel <= 4)
+        return sel + 15;
+    if (sel == 5 || sel == 10 || sel == 15)
+        return sel + 4;
+    return sel;
+}
+
+static void RouletteFrame(int x, int y, int w, int h, int t, u16 c)
+{
+    FillRect(x, y, w, t, c);
+    FillRect(x, y + h - t, w, t, c);
+    FillRect(x, y, t, h, c);
+    FillRect(x + w - t, y, t, h, c);
+}
+
+/*
+ * hns907: the roulette's panel as last drawn, before the game's fade, with
+ * its touch areas and the state it shows. Old 3DS XL log (hns906): each frame
+ * of a fade in or out redrew the whole panel, 27-30 ms, about 16 frames each
+ * time the game opens or closes. A frame that differs from it only by the
+ * fade is that copy darkened, a few ms.
+ */
+static u16 *sRlPlain;
+static bool8 sRlPlainValid;
+static ViewState sRlPlainState;
+static Hit sRlPlainHits[ARRAY_COUNT(sHits)];
+static u8 sRlPlainHitCount;
+
+static void RoulettePlainForget(void)
+{
+    free(sRlPlain);
+    sRlPlain = NULL;
+    sRlPlainValid = FALSE;
+}
+
+static bool8 RouletteFadeOnly(const ViewState *s)
+{
+    ViewState unfaded;
+    bool8 whole = sClipX0 == 0 && sClipY0 == 0 && sClipX1 == W && sClipY1 == H;
+    unsigned k;
+
+    if (!sRlPlainValid || !whole)
+        return FALSE;
+    unfaded = *s;
+    unfaded.roul.fade = 0;
+    if (memcmp(&unfaded, &sRlPlainState, sizeof(unfaded)) != 0)
+        return FALSE;
+    memcpy(sHits, sRlPlainHits, sizeof(sHits));
+    sHitCount = sRlPlainHitCount;
+    k = 16 - (s->roul.fade > 16 ? 16 : s->roul.fade);
+    if (k >= 16)
+        memcpy(sCanvas, sRlPlain, sizeof(sCanvas));
+    else
+        for (unsigned i = 0; i < W * H; ++i)
+        {
+            unsigned c = sRlPlain[i];
+
+            sCanvas[i] = (u16)((((c >> 11) * k >> 4) << 11) | ((((c >> 5) & 63) * k >> 4) << 5) | ((c & 31) * k >> 4));
+        }
+    return TRUE;
+}
+
+static void DrawRoulette(const ViewState *s)
+{
+    static const char *const letters[4] = {"W", "A", "S", "M"};
+    const CtrRouletteView *v = &s->roul;
+    /* hns916 (Cornsmut, Fable): the grid in the game's own colours, read from
+     * the palette it loaded for its grid (roulette.c CtrRoulette_View): the
+     * rows' headers and squares yellow-orange, mint and lilac, the column
+     * headers silver-grey. Before that palette is loaded, the old colours. */
+    const bool8 gameCols = v->gridColour[0] != 0;
+    const u16 rowColour[3] = {gameCols ? Rgb565(v->gridColour[1]) : Rgb565(RGB(30, 18, 6)),
+                              gameCols ? Rgb565(v->gridColour[2]) : Rgb565(RGB(10, 23, 10)),
+                              gameCols ? Rgb565(v->gridColour[3]) : Rgb565(RGB(21, 12, 25))};
+    const u16 rowSquare[3] = {gameCols ? Rgb565(v->gridColour[4]) : RlShade(rowColour[0], 3, 5),
+                              gameCols ? Rgb565(v->gridColour[5]) : RlShade(rowColour[1], 3, 5),
+                              gameCols ? Rgb565(v->gridColour[6]) : RlShade(rowColour[2], 3, 5)};
+    const u16 cream = Rgb565(RGB(30, 28, 23)), gold = Rgb565(RGB(27, 21, 8)), dark = Rgb565(RGB(4, 4, 3)),
+              wood = Rgb565(RGB(14, 7, 4)), cellBack = Rgb565(RGB(3, 9, 6)), glow = Rgb565(RGB(31, 31, 18));
+    PlateLook brass, cream2, dimmed;
+    bool8 grid = v->phase == CTR_ROULETTE_GRID, yesno = v->phase == CTR_ROULETTE_YESNO;
+    uint64_t start = CtrPlatform_Ticks();
+    u8 pays = v->selection < CTR_ROULETTE_IDS ? v->multiplier[v->selection] : 0;
+    int x, y, w, h;
+
+    if (RouletteFadeOnly(s))
+    {
+        static unsigned sFadeLogged;
+
+        if (sFadeLogged < 40)
+        {
+            ++sFadeLogged;
+            CtrLog_Write(CTR_LOG_INPUT, "corner: roulette bottom faded from its last picture (fade %u) in %.2f ms",
+                         (unsigned)s->roul.fade, (double)CtrPlatform_TickMs(CtrPlatform_Ticks() - start));
+        }
+        return;
+    }
+    brass = (PlateLook){dark, Rgb565(RGB(31, 27, 14)), gold, Rgb565(RGB(19, 13, 4)), 0, 0};
+    cream2 = (PlateLook){dark, Rgb565(RGB(31, 31, 28)), cream, Rgb565(RGB(24, 21, 15)), 0, 0};
+    dimmed = (PlateLook){dark, Rgb565(RGB(14, 13, 11)), Rgb565(RGB(11, 10, 8)), Rgb565(RGB(8, 7, 6)), 0, 0};
+
+    RouletteFelt();
+
+    /* The grid: the four Pokémon's columns, the three colours' rows, the
+     * squares; each with what it pays, dimmed when nothing is left to win
+     * there, and a ball on a square the ball has landed on. */
+    FillRect(26, RL_GRID_Y, 268, RL_GRID_BOTTOM - RL_GRID_Y, wood);
+    for (u8 id = 1; id < CTR_ROULETTE_IDS; ++id)
+    {
+        int row = id / 5, col = id % 5;
+        bool8 dead = v->hit[id];
+        char buf[8];
+
+        RouletteBox(HIT_RL_CELL + id, &x, &y, &w, &h);
+        if (row == 0)
+        {
+            u16 head = gameCols ? Rgb565(v->gridColour[0]) : cellBack;
+
+            FillRect(x + 1, y + 1, w - 2, h - 2, dead ? RlShade(head, 1, 2) : head);
+            /* hns917 (Cornsmut): the table's own Pokemon, as on the GBA. */
+            if (v->iconsReady & 2)
+                RouletteHeader(sRlIcons.header[col - 1], x, y, w, h, dead);
+            else if (v->iconsReady)
+                RouletteIcon(sRlIcons.poke[col - 1], x + (w - 16) / 2, y + (h - 16) / 2, dead);
+            else
+                DrawStrIn(&sNormal, Ascii(letters[col - 1]), x + 4, x + 24, y + 2, y + h - 2, TXT_WHITE, TXT_DARK);
+        }
+        else if (col == 0)
+        {
+            FillRect(x + 1, y + 1, w - 2, h - 2, dead ? RlShade(rowColour[row - 1], 1, 3) : rowColour[row - 1]);
+            /* hns915 (Cornsmut): the rows' headers (x3) show the game's
+             * Poke Ball, as the columns' show their Pokemon. */
+            /* hns917 (Cornsmut): the table's own Poke Ball in the row's
+             * colour, in place of the silver ball. */
+            if (v->iconsReady & 2)
+                RouletteHeader(sRlIcons.header[NUM_RL_POKES + row - 1], x, y, w, h, dead);
+        }
+        else
+        {
+            u16 c = rowSquare[row - 1];
+
+            FillRect(x + 1, y + 1, w - 2, h - 2, dead ? RlShade(c, 1, 3) : c);
+            /* hns917 (Cornsmut): a square the ball has landed on shows the
+             * ball over the Pokemon, covering it, as the GBA's table does. */
+            if (v->hitFlags && dead && sRlIcons.ballReady && v->iconsReady)
+            {
+                RouletteIcon(sRlIcons.ball, x + (w - 16) / 2, y + (h - 16) / 2, FALSE);
+                continue;
+            }
+            if (v->iconsReady)
+                RouletteIcon(sRlIcons.poke[col - 1], x + (w - 16) / 2, y + (h - 16) / 2, dead);
+            else
+                DrawStrIn(&sNormal, Ascii(letters[col - 1]), x + 2, x + w - 2, y + 2, y + h - 2,
+                          dead ? TXT_LIGHT : TXT_WHITE, TXT_DARK);
+            if (v->hitFlags && dead)
+                FillRect(x + w - 12, y + 4, 8, 8, cream);
+            continue;
+        }
+        (void)buf;   /* hns915: what each pays is shown once, in the corner (below) */
+    }
+    /* hns915 (Cornsmut): the grid's top-left corner shows what the selection
+     * pays (x3 a row, x4 a column, x12 a square), in place of an x on every
+     * header and square. */
+    {
+        char buf[8];
+
+        RouletteBox(HIT_RL_CELL + 0, &x, &y, &w, &h);
+        /* hns933 (Cornsmut, Fable's option B): the whole corner is the game's
+         * multiplier plaque. Its green, a 2 px white frame, then a 1 px line
+         * of its darker green; the three colours read from the game's loaded
+         * frame (so they follow its palette), not typed in. The game's own
+         * "x" and number from that frame, each cropped to its pixels and
+         * drawn at exactly 2x, nearest: the pair centred across with 3 px
+         * between, the number centred down, the "x" 8 px above the bottom.
+         * Frame 0 (pays nothing) is the "x" alone, as the game shows it. */
+        if ((v->iconsReady & 4) && v->multiplierFrame < CTR_ROULETTE_MULT_FRAMES)
+        {
+            const u16 *g = sRlIcons.multiplier[v->multiplierFrame];
+            const int gw = CTR_ROULETTE_MULT_W;
+            const u16 white = g[2 * gw + 2], border = g[3 * gw + 4], plaque = g[3 * gw + 5];
+            int bx[2][4], tw = 0;
+
+            FillRect(x, y, w, h, white);
+            FillRect(x + 2, y + 2, w - 4, h - 4, border);
+            FillRect(x + 3, y + 3, w - 6, h - 6, plaque);
+            /* bx[k]: x0, x1, y0, y1 of the "x" (k 0, x 5-12) and the
+             * number (k 1, x 15-26), within y 3-13; x0 > x1 if none. */
+            for (int k = 0; k < 2; ++k)
+            {
+                int lo = k ? 15 : 5, hi = k ? 26 : 12;
+
+                bx[k][0] = 99; bx[k][1] = -1; bx[k][2] = 99; bx[k][3] = -1;
+                for (int j = 3; j <= 13; ++j)
+                    for (int i = lo; i <= hi; ++i)
+                    {
+                        u16 c = g[j * gw + i];
+
+                        if (c == 0x0001 || c == plaque || c == border)
+                            continue;
+                        if (i < bx[k][0]) bx[k][0] = i;
+                        if (i > bx[k][1]) bx[k][1] = i;
+                        if (j < bx[k][2]) bx[k][2] = j;
+                        if (j > bx[k][3]) bx[k][3] = j;
+                    }
+                if (bx[k][0] <= bx[k][1])
+                    tw += 2 * (bx[k][1] - bx[k][0] + 1);
+            }
+            if (bx[0][0] <= bx[0][1] && bx[1][0] <= bx[1][1])
+                tw += 3;
+            {
+                int px = x + (w - tw) / 2;
+
+                for (int k = 0; k < 2; ++k)
+                {
+                    int cw, ch, py;
+
+                    if (bx[k][0] > bx[k][1])
+                        continue;
+                    cw = bx[k][1] - bx[k][0] + 1;
+                    ch = bx[k][3] - bx[k][2] + 1;
+                    py = k ? y + (h - 2 * ch) / 2 : y + h - 8 - 2 * ch;
+                    for (int j = 0; j < ch; ++j)
+                        for (int i = 0; i < cw; ++i)
+                        {
+                            u16 c = g[(bx[k][2] + j) * gw + bx[k][0] + i];
+
+                            if (c == 0x0001 || c == plaque || c == border)
+                                continue;
+                            FillRect(px + 2 * i, py + 2 * j, 2, 2, c);
+                        }
+                    px += 2 * cw + 3;
+                }
+            }
+        }
+        else
+        {
+            FillRect(x, y, w, h, wood);
+            if (pays)
+            {
+                snprintf(buf, sizeof(buf), "x%u", pays);
+                DrawStrIn(&sNormal, Ascii(buf), x + 2, x + w - 2, y + 2, y + h - 2, grid ? glow : TXT_WHITE,
+                          TXT_DARK);
+            }
+        }
+    }
+    /* The game's selection, outlined bright. hns913 (Cornsmut): a header
+     * outlines its whole column or row, header and squares, as the GBA
+     * lights them all. */
+    if (v->selection > 0 && v->selection < CTR_ROULETTE_IDS)
+    {
+        int ex, ey, ew, eh;
+
+        RouletteBox(HIT_RL_CELL + v->selection, &x, &y, &w, &h);
+        RouletteBox(HIT_RL_CELL + RouletteSelectionEnd(v->selection), &ex, &ey, &ew, &eh);
+        RouletteFrame(x, y, ex + ew - x, ey + eh - y, 2, grid ? glow : RlShade(glow, 3, 5));
+    }
+
+    /* PAYS and BET, or YES and NO. */
+    if (yesno)
+    {
+        /* hns908: the one the game's cursor is on lit (left and right
+         * move it); the other plain. */
+        RouletteBox(HIT_YES, &x, &y, &w, &h);
+        DrawPlate(x, y, w, h, v->yesNoCursor == 0 ? &brass : &cream2, 0, s->pressed == HIT_YES);
+        DrawStrIn(&sNormal, Ascii("YES"), x, x + w, y + 1 + (s->pressed == HIT_YES), y + h - 3 + (s->pressed == HIT_YES),
+                  TXT_DARK, TXT_LIGHT);
+        AddHit(x, y, w, h, HIT_YES);
+        RouletteBox(HIT_NO, &x, &y, &w, &h);
+        DrawPlate(x, y, w, h, v->yesNoCursor == 1 ? &brass : &cream2, 0, s->pressed == HIT_NO);
+        DrawStrIn(&sNormal, Ascii("NO"), x, x + w, y + 1 + (s->pressed == HIT_NO), y + h - 3 + (s->pressed == HIT_NO),
+                  TXT_DARK, TXT_LIGHT);
+        AddHit(x, y, w, h, HIT_NO);
+    }
+    else
+    {
+        char buf[16];
+
+        DrawPlate(26, 180, 130, 34, &cream2, 0, FALSE);
+        DrawStrIn(&sSmall, Ascii("PAYS"), 32, 72, 181, 211, TXT_DARK, TXT_LIGHT);
+        snprintf(buf, sizeof(buf), "%u", (unsigned)pays * v->minBet);
+        DrawStrIn(&sNormal, Ascii(buf), 72, 150, 181, 211, TXT_DARK, TXT_LIGHT);
+        RouletteBox(HIT_RL_BET, &x, &y, &w, &h);
+        DrawPlate(x, y, w, h, grid && pays ? &brass : &dimmed, 0, s->pressed == HIT_RL_BET);
+        DrawStrIn(&sNormal, Ascii("BET"), x, x + w, y + 1 + (s->pressed == HIT_RL_BET),
+                  y + h - 3 + (s->pressed == HIT_RL_BET), grid && pays ? TXT_DARK : TXT_LIGHT, TXT_LIGHT);
+    }
+
+    /* hns924 (Cornsmut, Fable): the game's message as a pop-up over the
+     * grid's middle, in the style of its text box, its two lines as the game
+     * breaks them (the game prints them at once, TEXT_SKIP_DRAW). Under it
+     * the grid stays as the game has it: a tap there does what the game
+     * expects now (the screen is A while it waits; in YES / NO only those). */
+    if (v->popup && v->message[0] != EOS)
+    {
+        u8 line1[CTR_ROULETTE_MESSAGE];
+        const u8 *line2 = NULL;
+        const Font *font = &sNormal;
+        const PlateLook box = {dark, Rgb565(RGB(31, 31, 31)), Rgb565(RGB(31, 31, 31)), Rgb565(RGB(21, 21, 23)), 0, 0};
+        int tx = RL_POP_X + 8, tw = RL_POP_W - 16;
+
+        /* hns924: line 1 alone, cut at the line break. hns918-923 drew the
+         * whole message (both lines) as "line 1", then line 2 again over it
+         * at another height: "PadPad" and the rest smeared. */
+        memcpy(line1, v->message, sizeof(line1));
+        line1[CTR_ROULETTE_MESSAGE - 1] = EOS;
+        for (u8 *c = line1; *c != EOS; ++c)
+            if (*c == CHAR_NEWLINE || *c == CHAR_PROMPT_SCROLL || *c == CHAR_PROMPT_CLEAR)
+            {
+                line2 = v->message + (c - line1) + 1;
+                *c = EOS;
+                break;
+            }
+        {
+            static u8 l2[CTR_ROULETTE_MESSAGE];
+
+            if (line2)
+            {
+                memcpy(l2, line2, sizeof(l2) - (size_t)(line2 - v->message));
+                l2[sizeof(l2) - 1 - (size_t)(line2 - v->message)] = EOS;
+                for (u8 *c = l2; *c != EOS; ++c)
+                    if (*c == CHAR_NEWLINE || *c == CHAR_PROMPT_SCROLL || *c == CHAR_PROMPT_CLEAR)
+                    {
+                        *c = EOS;
+                        break;
+                    }
+                line2 = l2;
+            }
+        }
+        if (StrWidth(font, line1) > tw || (line2 && StrWidth(font, line2) > tw))
+            font = &sSmall;
+        DrawPlate(RL_POP_X, RL_POP_Y, RL_POP_W, RL_POP_H, &box, 0, FALSE);
+        if (line2 && *line2 != EOS)
+        {
+            DrawStr(font, line1, tx, RL_POP_Y + 6, TXT_DARK, TXT_LIGHT);
+            DrawStr(font, line2, tx, RL_POP_Y + 6 + 16, TXT_DARK, TXT_LIGHT);
+        }
+        else
+            DrawStr(font, line1, tx, RL_POP_Y + 6 + 8, TXT_DARK, TXT_LIGHT);
+    }
+
+    /* What can be touched now. */
+    if (grid)
+    {
+        for (u8 id = 1; id < CTR_ROULETTE_IDS; ++id)
+        {
+            RouletteBox(HIT_RL_CELL + id, &x, &y, &w, &h);
+            AddHit(x, y, w, h, HIT_RL_CELL + id);
+        }
+        RouletteBox(HIT_RL_BET, &x, &y, &w, &h);
+        AddHit(x, y, w, h, HIT_RL_BET);
+    }
+    else if (v->phase == CTR_ROULETTE_WAIT)
+        AddHit(0, 0, W, H, HIT_RL_ANY);
+
+    /* hns907: what was drawn, before the fade, kept for the next fade frames. */
+    {
+        bool8 whole = sClipX0 == 0 && sClipY0 == 0 && sClipX1 == W && sClipY1 == H;
+
+        if (!sRlPlain)
+            sRlPlain = malloc(sizeof(sCanvas));
+        if (sRlPlain && (whole || sRlPlainValid))
+        {
+            if (whole)
+                memcpy(sRlPlain, sCanvas, sizeof(sCanvas));
+            else
+                for (int cx = sClipX0; cx < sClipX1; ++cx)
+                    memcpy(&sRlPlain[cx * H + H - sClipY1], &sCanvas[cx * H + H - sClipY1],
+                           (size_t)(sClipY1 - sClipY0) * sizeof(u16));
+            sRlPlainState = *s;
+            sRlPlainState.roul.fade = 0;
+            memcpy(sRlPlainHits, sHits, sizeof(sHits));
+            sRlPlainHitCount = (u8)sHitCount;
+            sRlPlainValid = TRUE;
+        }
+    }
+    /* The game's fade to and from black over what was drawn. */
+    if (v->fade)
+    {
+        int k = 16 - (v->fade > 16 ? 16 : v->fade);
+
+        for (int cx = sClipX0; cx < sClipX1; ++cx)
+            for (int cy = sClipY0; cy < sClipY1; ++cy)
+            {
+                u16 *p = &sCanvas[cx * H + H - 1 - cy];
+
+                *p = RlShade(*p, k, 16);
+            }
+    }
+    {
+        static unsigned sLogged;
+        bool8 whole = sClipX0 == 0 && sClipY0 == 0 && sClipX1 == W && sClipY1 == H;
+
+        if (!sRlPanelLogged)
+        {
+            sRlPanelLogged = TRUE;
+            CtrLog_Write(CTR_LOG_INPUT, "corner: roulette bottom panel on (icons %s)",
+                         v->iconsReady ? "from the game" : "as letters");
+        }
+        if (sLogged < 400)
+        {
+            ++sLogged;
+            CtrLog_Write(CTR_LOG_INPUT, "corner: roulette bottom redraw %s %d,%d-%d,%d in %.2f ms",
+                         whole ? "whole" : "part", sClipX0, sClipY0, sClipX1, sClipY1,
+                         (double)CtrPlatform_TickMs(CtrPlatform_Ticks() - start));
+        }
+    }
+}
+
 static void Render(const ViewState *s)
 {
     bool8 cacheable = MapCacheable(s), blitted = FALSE;
@@ -7456,6 +8493,12 @@ static void Render(const ViewState *s)
     }
     else if (s->mode == MODE_BLENDER)
         DrawBlender(s);
+    else if (s->mode == MODE_VOLTORB)
+        DrawVoltorb(s);
+    else if (s->mode == MODE_SLOTS)
+        DrawSlots(s);
+    else if (s->mode == MODE_ROULETTE)
+        DrawRoulette(s);
     else if (s->mode >= MODE_BATTLE_INFO)
     {
         CopyCache(sCache[CACHE_BATTLE] ? CACHE_BATTLE : CACHE_WIDE);
@@ -7695,12 +8738,123 @@ static bool8 DirtyRect(const ViewState *now, const ViewState *shown, Rect *r)
         probe.clockRate = shown->clockRate;
         probe.clockPhase = shown->clockPhase;
         probe.clockMinute = shown->clockMinute;
+        probe.clockIcon = shown->clockIcon;
+        probe.clockPeriod = shown->clockPeriod;
         if (memcmp(&probe, shown, sizeof(probe)) != 0)
             return FALSE;
         r->x0 = CLOCK_X;
         r->y0 = CLOCK_Y;
         r->x1 = CLOCK_X + CLOCK_W;
         r->y1 = CLOCK_Y + CLOCK_H;
+        return TRUE;
+    }
+
+    /* hns873: the roulette's grid: only the pieces that changed (a selection
+     * moved: its two cells and PAYS and BET; a ball's hit: its square, the
+     * headers, the plaques), as one rectangle round them. Whole for a fade,
+     * the icons coming in, or anything else. */
+    if (now->mode == MODE_ROULETTE && shown->mode == MODE_ROULETTE)
+    {
+        const CtrRouletteView *a = &now->roul, *b = &shown->roul;
+        int x0 = W, y0 = H, x1 = 0, y1 = 0, x, y, w, h;
+        u8 boxes[24], n = 0;
+
+        probe = *now;
+        probe.roul = shown->roul;
+        probe.pressed = shown->pressed;
+        if (memcmp(&probe, shown, sizeof(probe)) != 0 || a->fade != b->fade || a->iconsReady != b->iconsReady
+            || memcmp(a->gridColour, b->gridColour, sizeof(a->gridColour)) != 0)   /* hns916: whole */
+            return FALSE;
+        if (a->selection != b->selection)
+        {
+            boxes[n++] = HIT_RL_CELL + (a->selection < CTR_ROULETTE_IDS ? a->selection : 0);
+            boxes[n++] = HIT_RL_CELL + (b->selection < CTR_ROULETTE_IDS ? b->selection : 0);
+            /* hns913: a header's outline runs to its column's or row's end. */
+            boxes[n++] = HIT_RL_CELL + (a->selection < CTR_ROULETTE_IDS ? RouletteSelectionEnd(a->selection) : 0);
+            boxes[n++] = HIT_RL_CELL + (b->selection < CTR_ROULETTE_IDS ? RouletteSelectionEnd(b->selection) : 0);
+            boxes[n++] = HIT_RL_CELL + 0;   /* hns915: the corner's x */
+            boxes[n++] = HIT_YES;
+            boxes[n++] = HIT_RL_BET;
+        }
+        if (a->yesNoCursor != b->yesNoCursor)
+        {
+            boxes[n++] = HIT_YES;
+            boxes[n++] = HIT_NO;
+        }
+        if (a->phase != b->phase)
+        {
+            boxes[n++] = HIT_RL_CELL + (a->selection < CTR_ROULETTE_IDS ? RouletteSelectionEnd(a->selection) : 0);
+            boxes[n++] = HIT_RL_CELL + 0;
+            boxes[n++] = HIT_RL_CELL + (a->selection < CTR_ROULETTE_IDS ? a->selection : 0);
+            boxes[n++] = HIT_YES;
+            boxes[n++] = HIT_RL_BET;
+        }
+        if (now->pressed != shown->pressed)
+        {
+            boxes[n++] = now->pressed;
+            boxes[n] = shown->pressed;
+            n++;
+        }
+        for (u8 i = 0; i < n; ++i)
+        {
+            RouletteBox(boxes[i], &x, &y, &w, &h);
+            if (w == 0)
+                continue;
+            if (x < x0) x0 = x;
+            if (y < y0) y0 = y;
+            if (x + w > x1) x1 = x + w;
+            if (y + h > y1) y1 = y + h;
+        }
+        if (memcmp(a->hit, b->hit, sizeof(a->hit)) || memcmp(a->multiplier, b->multiplier, sizeof(a->multiplier))
+         || a->hitFlags != b->hitFlags)
+        {
+            x0 = x0 < 26 ? x0 : 26;
+            y0 = y0 < RL_GRID_Y ? y0 : RL_GRID_Y;
+            x1 = x1 > 294 ? x1 : 294;
+            y1 = y1 > 214 ? y1 : 214;
+        }
+        /* hns924: the pop-up opening, closing or changing: its box alone (what
+         * it covered is drawn again under it); the corner's multiplier. */
+        if (a->popup != b->popup || memcmp(a->message, b->message, sizeof(a->message)) != 0)
+        {
+            x0 = x0 < RL_POP_X ? x0 : RL_POP_X;
+            y0 = y0 < RL_POP_Y ? y0 : RL_POP_Y;
+            x1 = x1 > RL_POP_X + RL_POP_W ? x1 : RL_POP_X + RL_POP_W;
+            y1 = y1 > RL_POP_Y + RL_POP_H ? y1 : RL_POP_Y + RL_POP_H;
+        }
+        if (a->multiplierFrame != b->multiplierFrame)
+            boxes[n++] = HIT_RL_CELL + 0;
+        for (u8 i = 0; i < n; ++i)
+        {
+            RouletteBox(boxes[i], &x, &y, &w, &h);
+            if (w == 0)
+                continue;
+            if (x < x0) x0 = x;
+            if (y < y0) y0 = y;
+            if (x + w > x1) x1 = x + w;
+            if (y + h > y1) y1 = y + h;
+        }
+        if (x1 <= x0 || y1 <= y0)
+            return FALSE;
+        r->x0 = x0;
+        r->y0 = y0;
+        r->x1 = x1;
+        r->y1 = y1;
+        return TRUE;
+    }
+
+    /* hns860: the slot machine's bulbs flashing, nothing else changed: their
+     * strip alone (not under the quit prompt's dimming). */
+    if (now->mode == MODE_SLOTS && shown->mode == MODE_SLOTS && now->slots.phase != CTR_SLOT_QUIT)
+    {
+        probe = *now;
+        probe.slots.bulbs = shown->slots.bulbs;
+        if (memcmp(&probe, shown, sizeof(probe)) != 0)
+            return FALSE;
+        r->x0 = 0;
+        r->y0 = 0;
+        r->x1 = W;
+        r->y1 = CTR_SLOT_BULB_H;
         return TRUE;
     }
 
@@ -7833,7 +8987,7 @@ typedef struct
     u8 kind, steps, wait, tries;
     bool8 release;
     s16 target;
-    u16 keys;
+    u16 keys, keys2;   /* keys2: pressed after keys (hns873, YES: up then A) */
 } Plan;
 
 static Plan sPlan;
@@ -7918,7 +9072,13 @@ static void RunPlan(void)
     {
     case PLAN_PRESS:
         sInjected = sPlan.keys;
-        FinishPlan();
+        if (sPlan.keys2)
+        {
+            sPlan.keys = sPlan.keys2;
+            sPlan.keys2 = 0;
+        }
+        else
+            FinishPlan();
         sPlan.release = TRUE;
         return;
     case PLAN_START:
@@ -8722,6 +9882,35 @@ static u8 ProcessTouch(u8 mode)
         sTouch.bag = FALSE;
         return HIT_NONE;
     }
+    /* Voltorb Flip's notepad: a drag on the paper writes (or rubs out); it
+     * never moves the game's cursor nor flips a card. */
+    if (mode == MODE_VOLTORB && sShown.vf.phase != CTR_VF_QUIT
+     && ((in->touchDown && InPad(in->touchX, in->touchY)) || sPadStroke))
+    {
+        int x = in->touchX, y = in->touchY;
+
+        if (in->touchDown)
+        {
+            sPadStroke = TRUE;
+            sTouch.active = FALSE;
+            sPadLastX = x;
+            sPadLastY = y;
+            ++sPadStrokes;
+            PadLine(x, y);
+        }
+        else if (in->touchActive)
+        {
+            if (x < PAD_X0) x = PAD_X0;
+            if (x >= PAD_X1) x = PAD_X1 - 1;
+            if (y < PAD_Y0) y = PAD_Y0;
+            if (y >= PAD_Y1) y = PAD_Y1 - 1;
+            if (x != sPadLastX || y != sPadLastY)
+                PadLine(x, y);
+        }
+        else
+            sPadStroke = FALSE;
+        return HIT_NONE;
+    }
     /* An Unown puzzle: its picture magnified to the screen's width
      * (3ds_video.c), the touch in pixels of it, as it goes. */
     if ((in->touchDown && PuzzleShown(mode)) || (sTouch.bag && sTouch.active && PuzzleShown(mode)))
@@ -8893,6 +10082,85 @@ static u8 ProcessTouch(u8 mode)
                 NavTap(sTouch.lastX, CtrVideo_BottomPictureY(sTouch.lastY));
             else if (sTouch.lastY - sTouch.startY > 24 || sTouch.lastY - sTouch.startY < -24)
                 NavSwipe(sTouch.lastY - sTouch.startY);
+            return HIT_NONE;
+        }
+        /* Voltorb Flip: the card under the finger, a memo button, YES or NO. */
+        if (mode == MODE_VOLTORB)
+        {
+            u8 hit = HitTest(sTouch.lastX, sTouch.lastY);
+
+            if (sTouch.dragged || hit != sTouch.pressed)
+                return HIT_NONE;
+            if (hit == HIT_VF_ERASER)
+            {
+                sEraser = !sEraser;
+                sForceRedraw = TRUE;
+            }
+            else if (hit == HIT_VF_CLEAR)
+            {
+                PadClear();
+                ++sPadClears;
+                sPadTimeNext = TRUE;
+                sForceRedraw = TRUE;
+            }
+            else if (hit >= HIT_VF_MEMO && hit < HIT_VF_MEMO + 4)
+                CtrVoltorbFlip_TapMemo(gCtrVfMemoOrder[hit - HIT_VF_MEMO]);
+            else if (hit == HIT_YES)
+                CtrVoltorbFlip_TapQuit(0);
+            else if (hit == HIT_NO)
+                CtrVoltorbFlip_TapQuit(1);
+            return HIT_NONE;
+        }
+        /* hns873: the roulette: a header or square is the game's selection,
+         * BET its A, YES up and A, NO its B; while it waits, a tap is A. */
+        if (mode == MODE_ROULETTE)
+        {
+            u8 hit = HitTest(sTouch.lastX, sTouch.lastY);
+
+            if (sTouch.dragged || hit != sTouch.pressed)
+                return HIT_NONE;
+            if (hit > HIT_RL_CELL && hit < HIT_RL_CELL + CTR_ROULETTE_IDS)
+                CtrRoulette_Select(hit - HIT_RL_CELL);
+            else if (hit == HIT_RL_BET || hit == HIT_RL_ANY)
+            {
+                PressOnce(A_BUTTON);
+                CtrLog_Write(CTR_LOG_INPUT, "corner: roulette tap %s -> A frame %lu",
+                             hit == HIT_RL_BET ? "BET" : "to go on", (unsigned long)sFrames);
+            }
+            else if (hit == HIT_YES)
+            {
+                PressOnce(DPAD_UP);
+                sPlan.keys2 = A_BUTTON;
+                CtrLog_Write(CTR_LOG_INPUT, "corner: roulette tap YES -> up, A frame %lu", (unsigned long)sFrames);
+            }
+            else if (hit == HIT_NO)
+            {
+                PressOnce(B_BUTTON);
+                CtrLog_Write(CTR_LOG_INPUT, "corner: roulette tap NO -> B frame %lu", (unsigned long)sFrames);
+            }
+            return HIT_NONE;
+        }
+        /* The slot machine: its buttons are the game's own, on this frame. */
+        if (mode == MODE_SLOTS)
+        {
+            u8 hit = HitTest(sTouch.lastX, sTouch.lastY);
+
+            if (sTouch.dragged || hit != sTouch.pressed)
+                return HIT_NONE;
+            if (hit == HIT_SLOT_BET)
+                CtrSlots_Tap(CTR_SLOT_TAP_BET);
+            else if (hit == HIT_SLOT_SPIN)
+                CtrSlots_Tap(CTR_SLOT_TAP_SPIN);
+            else if (hit == HIT_SLOT_STOP)
+                CtrSlots_Tap(CTR_SLOT_TAP_STOP);
+            else if (hit == HIT_SLOT_QUIT)
+                CtrSlots_Tap(CTR_SLOT_TAP_QUIT);
+            else if (hit == HIT_SLOT_PAYOUTS)
+                CtrSlots_Tap(CTR_SLOT_TAP_PAYOUTS);
+            else if (hit == HIT_YES)
+                CtrSlots_Tap(CTR_SLOT_TAP_YES);
+            else if (hit == HIT_NO)
+                CtrSlots_Tap(CTR_SLOT_TAP_NO);
             return HIT_NONE;
         }
         /* While the turn plays out the screen is the backdrop: a tap on it is
@@ -9690,7 +10958,76 @@ void CtrBottom_SoftReset(void)
     sForceRedraw = TRUE;
 }
 
+static void BottomFrame(void);
+
+/*
+ * hns934 (Cornsmut, Fable): leaving the roulette. Black from the frame its
+ * fade out reaches black to the field's first frame (the bright grid showed
+ * for a frame, then the field at once); then the field drawn as usual and
+ * sent at the level the top screen fades in at, until it has. Its fade out
+ * is the roulette panel's own (CtrRoulette_View keeps YES and NO).
+ */
 void CtrBottom_Frame(void)
+{
+    static bool8 fading;
+    /* hns937: the slots' way out the same; hns938 Voltorb Flip's. */
+    u8 exitPhase, exitFade;
+
+    if (CtrRoulette_ExitPhase())
+    {
+        exitPhase = CtrRoulette_ExitPhase();
+        exitFade = CtrRoulette_ExitFieldFade();
+    }
+    else if (CtrSlots_ExitPhase())
+    {
+        exitPhase = CtrSlots_ExitPhase();
+        exitFade = CtrSlots_ExitFieldFade();
+    }
+    else
+    {
+        exitPhase = CtrVoltorbFlip_ExitPhase();
+        exitFade = CtrVoltorbFlip_ExitFieldFade();
+    }
+
+    if (exitPhase == 2 && sRes.ready)
+    {
+        CtrBottom_BlitDim(sCanvas, 0);
+        fading = TRUE;
+        return;
+    }
+    BottomFrame();
+    if (!sRes.ready)
+        return;
+    /* hns938 (Cornsmut): on the way in, the field fades out with the top
+     * screen (it stayed bright through the fade and the black). */
+    {
+        u8 enter = CtrSlots_EnterFade();
+
+        if (enter == 0xFF)
+            enter = CtrRoulette_EnterFade();
+        if (enter == 0xFF)
+            enter = CtrVoltorbFlip_EnterFade();
+        if (enter != 0xFF && sState.mode != MODE_SLOTS && sState.mode != MODE_ROULETTE && sState.mode != MODE_VOLTORB)
+        {
+            CtrBottom_BlitFade(sCanvas, 16 - enter);
+            fading = TRUE;
+            return;
+        }
+    }
+    if (exitPhase == 3)
+    {
+        CtrBottom_BlitFade(sCanvas, 16 - exitFade);
+        fading = TRUE;
+    }
+    else if (fading)
+    {
+        /* Sent whole and bright once more, next frame's redraw. */
+        fading = FALSE;
+        sForceRedraw = TRUE;
+    }
+}
+
+static void BottomFrame(void)
 {
     static u32 frames;
     static bool8 iconsPending, held;
@@ -9715,6 +11052,17 @@ void CtrBottom_Frame(void)
 
     sFrames = frames;
     mode = CurrentMode();
+    /* Voltorb Flip left: its notepad's ink goes with it. */
+    if (mode != MODE_VOLTORB)
+        PadLeave();
+    /* The roulette left: its icons are read again next time (the game loads
+     * them again), and its panel logged again. */
+    if (mode != MODE_ROULETTE)
+    {
+        sRlIconsOk = sRlPanelLogged = FALSE;
+        if (sRlPlain)
+            RoulettePlainForget();
+    }
     /* Away from the action menu its labels may give way: looked at again. */
     if (mode != MODE_BATTLE_ACTION)
         sQuickWarmBall = ITEM_NONE;
@@ -9780,7 +11128,8 @@ void CtrBottom_Frame(void)
         u16 tint[3] = {256, 256, 256};
         int choice = CtrExtras_Get("bottom_tint");
         /* The field's pages, the blender's with them (the same gold). */
-        bool8 field = mode != MODE_OFF && mode < MODE_BATTLE_INFO, tinted = FALSE;
+        bool8 field = mode != MODE_OFF && mode != MODE_VOLTORB && mode != MODE_SLOTS
+                     && mode != MODE_ROULETTE && mode < MODE_BATTLE_INFO, tinted = FALSE;
 
         if (field && choice == 0)
             tinted = CtrFieldTimeTint(tint);

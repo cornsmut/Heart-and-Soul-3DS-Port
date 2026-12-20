@@ -6804,4 +6804,57 @@ bool8 CtrPokedex_IsCaughtMonPageLeaving(void)
 {
     return FuncIsActiveTask(Task_ExitCaughtMonPage);
 }
+
+// hns888: the caught Pokemon's picture for the top screen's Pokedex frame
+// (3ds_video.c DexFrameDraw), while its page is on the bottom screen: the
+// page sprite's 64x64 pixels (palette indices, 0 = clear) and its 16
+// colours as loaded - the same front sprite the battle shows for a wild or
+// opponent Pokemon - and how far the page's fade has it towards black
+// (0-16). FALSE while the page is still being built (no sprite yet).
+// hns895: back to this sprite (Cornsmut, after hns893-894's menu icon);
+// read from VRAM, where the page put it, so it is always loaded.
+bool8 CtrPokedex_CaughtMonPicture(u8 pixels[64 * 64], u16 colours[16], u8 *dark, u16 *species)
+{
+    u8 taskId = FindTaskIdByFunc(Task_DisplayCaughtMonDexPage);
+    const struct Sprite *sprite;
+    const u8 *tiles;
+    u32 lit = 0, shown = 0, pal;
+
+    *dark = 16;
+    if (taskId == TASK_NONE)
+        taskId = FindTaskIdByFunc(Task_HandleCaughtMonPageInput);
+    else if (gTasks[taskId].data[0] < 5)
+        return FALSE;
+    if (taskId == TASK_NONE || gTasks[taskId].data[3] >= MAX_SPRITES)
+        return FALSE;
+    sprite = &gSprites[gTasks[taskId].data[3]];
+    if (!sprite->inUse)
+        return FALSE;
+    *species = gTasks[taskId].data[1];
+    pal = OBJ_PLTT_ID(sprite->oam.paletteNum);
+    tiles = (const u8 *)(OBJ_VRAM0 + sprite->oam.tileNum * TILE_SIZE_4BPP);
+    // 64x64 in 1D mapping: 8x8 tiles in rows, 4 bits a pixel, low nibble first.
+    for (u32 y = 0; y < 64; y++)
+        for (u32 x = 0; x < 64; x++)
+        {
+            u8 byte = tiles[((y / 8) * 8 + x / 8) * TILE_SIZE_4BPP + (y % 8) * 4 + (x % 8) / 2];
+
+            pixels[y * 64 + x] = (x & 1) ? byte >> 4 : byte & 15;
+        }
+    for (u32 i = 0; i < 16; i++)
+    {
+        u16 c = gPlttBufferUnfaded[pal + i], f = gPlttBufferFaded[pal + i];
+
+        colours[i] = c;
+        if (i)
+        {
+            lit += (c & 31) + ((c >> 5) & 31) + ((c >> 10) & 31);
+            shown += (f & 31) + ((f >> 5) & 31) + ((f >> 10) & 31);
+        }
+    }
+    *dark = lit ? (u8)(16 - (shown * 16 + lit / 2) / lit) : 0;
+    if (*dark > 16)
+        *dark = 0;
+    return TRUE;
+}
 #endif
