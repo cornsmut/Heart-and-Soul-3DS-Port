@@ -4778,8 +4778,16 @@ static void DrawRegionName(const ViewState *s)
     bool8 picked = s->pickMapsec != MAPSEC_NONE;
     u8 mapsec = picked ? s->pickMapsec : s->mapsec;
 
-    /* The Fly map's cursor over the sea names nothing, as on the GBA. */
-    if (mapsec == MAPSEC_NONE || (s->flyCursor && !picked))
+    /* The Fly map's cursor over the sea names nothing, as on the GBA.
+     * hns943 (Cornsmut): but its plate stays, empty, as the GBA's window
+     * does: the plate came and went as the cursor crossed the places and
+     * the gaps between them, a flicker under the map. */
+    if (s->flyCursor && !picked)
+    {
+        DrawPlate(NAME_X, NAME_Y, NAME_W, NAME_H, &sLook.chosen, 0, FALSE);
+        return;
+    }
+    if (mapsec == MAPSEC_NONE)
         return;
     GetMapName(name, mapsec, 0);
     DrawPlate(NAME_X, NAME_Y, NAME_W, NAME_H, picked ? &sLook.chosen : &sLook.plate, 0, FALSE);

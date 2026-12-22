@@ -11,10 +11,10 @@ Attached below:
 
 | File | What it is | SHA-256 |
 |---|---|---|
-| `HnS3ds.cia` | the game, to install with FBI | `2c0c26657f1bed811540e79fed5a60d026e64bfaff63800a27b57d59ae17a3e9` |
-| `HnS3ds.3dsx` | the same game for the Homebrew Launcher | `4d45c0c93c2c052de254704f84ae2760d8d80a93ff82b995e75fef2b02b64891` |
+| `HnS3ds.cia` | the game, to install with FBI | `e57026abd508df54d997462b50bfdca8e49a2d82422107d4f7c4dbb779759236` |
+| `HnS3ds.3dsx` | the same game for the Homebrew Launcher | `5a46fe6ceb82f0e3c184d5d69ce2c9c0851c793e805703dc8000cb329e39bbb8` |
 | `HnS3ds.smdh` | the `.3dsx`'s icon and title, for older Homebrew Launchers | `b7bb506a868956f81102862dbd9bd469399d8f3878482b18729ad87399f0b274` |
-| `HnS3ds-Builder.zip` | optional: `HnS3ds Builder.exe` for Windows, which makes a CIA with the game's data already inside from your ROM (see below) | `a7c2eae3d3c006c1f26192f7eceacaab8df60f7441d071d7c871db2af81378b1` |
+| `HnS3ds-Builder.zip` | optional: `HnS3ds Builder.exe` for Windows, which makes a CIA with the game's data already inside from your ROM (see below) | `3430ecc0f1f0e3689cb167aa4b4e94f250af3405c6fcebe5930cba2fa37fff53` |
 
 The credits and licences are in this repository. The full list of changes is in [`CHANGELOG-3DS.md`](CHANGELOG-3DS.md).
 
@@ -44,11 +44,11 @@ The ROM is only read, never changed or sent anywhere. To update, install the new
 - **The first start can read the ROM from a .zip**, and finds the right one among other ROM zips in the same folder.
 - **A new HOME Menu banner.**
 - **Emulators (Azahar, Manic EMU, Android handhelds):** VIVID COLORS in ENHANCEMENTS for dull screens; the bottom screen drawn by the graphics chip so it stays sharp when scaled up; the first start works in Manic EMU on iPhone.
-- **Fixed:** the stolen starter's Poké Ball no longer stays on the table in Elm's lab; no black flash backing out of a menu in fog, rain or shade; the Fly map and Pokégear bottom screen in Azahar; the slot machine and roulette running slowly on an Old 3DS; the Pokémon Center staying on the top screen in the PC's Deposit Item; registered-item messages say Y, not SELECT; a character added to a scene off screen now appears when the scene ends; Azalea Town's west edge; field colours at some times of day.
+- **Fixed:** the stolen starter's Poké Ball no longer stays on the table in Elm's lab; no black flash backing out of a menu in fog, rain or shade; the Fly map and Pokégear bottom screen in Azahar; the name bar flickering under the Fly map; thin dark lines at the edges of the battle background in buildings, in emulators above 1x; the slot machine and roulette running slowly on an Old 3DS; the Pokémon Center staying on the top screen in the PC's Deposit Item; registered-item messages say Y, not SELECT; a character added to a scene off screen now appears when the scene ends; Azalea Town's west edge; field colours at some times of day.
 
 ## Tested on
 
-- **Old 3DS XL, 0.8.1 (hns940, the same game):** the slot machine, the roulette and Voltorb Flip, each entered and left several times: about 55 to 60 frames a second in the slot machine and the roulette, and every way in and out faded cleanly.
+- **Old 3DS XL, a build just before this one (hns940; this release is hns944, which adds the Fly map name bar and battle background line fixes):** the slot machine, the roulette and Voltorb Flip, each entered and left several times: about 55 to 60 frames a second in the slot machine and the roulette, and every way in and out faded cleanly.
 - **Azahar:** the Game Corner while it was being made.
 - A full playthrough has not been done yet.
 

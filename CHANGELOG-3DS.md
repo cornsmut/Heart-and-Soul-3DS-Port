@@ -2,9 +2,9 @@
 
 What changed for players in each release of Heart & Soul 3DS. Newest first.
 
-## 0.8.1 (draft, not released)
+## 0.8.1 (2026-12-21)
 
-Changes since 0.8.0 (builds hns812 to hns940).
+Changes since 0.8.0 (builds hns812 to hns944).
 
 ### New
 
@@ -35,6 +35,8 @@ Changes since 0.8.0 (builds hns812 to hns940).
 - In Elm's lab, the stolen starter's Poké Ball no longer stays on the table.
 - No black flash when backing out of a menu in fog, rain or shade.
 - **Azahar:** the Fly map and the Pokégear showed a black bottom screen.
+- **Emulators above 1x:** thin dark lines at the edges of the battle background in buildings.
+- The name bar under the Fly map no longer flickers as the cursor crosses the map.
 - The slot machine and the roulette ran slowly on an Old 3DS (29 fps at the roulette). Both now run at 55-60 fps.
 - In the PC's Deposit Item, the Pokémon Center stays on the top screen.
 - Registered-item messages say Y, not SELECT.

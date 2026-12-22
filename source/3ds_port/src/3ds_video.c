@@ -476,6 +476,8 @@ static uint16_t sLineScroll[8][LINE_MAX];
 static unsigned sLineMask, sLineCount;
 
 #define ATLAS_SIZE 1024
+/* How far inside its tile a cell is sampled, in texels (hns944). */
+#define TILE_INSET 0.03f
 #define CACHE_COUNT 16384
 #define HASH_COUNT 32768
 /* Citro2D quads a frame. Layer cells, the bulk of them once, have their own
@@ -3582,8 +3584,9 @@ static void DrawSlotTinted(int slot, float x, float y, bool flipX, bool flipY, c
         unsigned tileX, tileY;
 
         DirectCellPlace(slot, &tileX, &tileY, &flipX, &flipY);
-        Tex3DS_SubTexture sub = {8, 8, tileX / 1024.0f, 1.0f - tileY / 256.0f,
-                                 (tileX + 8) / 1024.0f, 1.0f - (tileY + 8) / 256.0f};
+        const float inS = TILE_INSET / 1024.0f, inT = TILE_INSET / 256.0f;   /* hns944 */
+        Tex3DS_SubTexture sub = {8, 8, tileX / 1024.0f + inS, 1.0f - tileY / 256.0f - inT,
+                                 (tileX + 8) / 1024.0f - inS, 1.0f - (tileY + 8) / 256.0f + inT};
 
         if (++sStats.tiles >= MAX_DRAWS - 32)
         {
@@ -3596,9 +3599,10 @@ static void DrawSlotTinted(int slot, float x, float y, bool flipX, bool flipY, c
     }
     unsigned tileX = ((unsigned)slot % (ATLAS_SIZE / 8)) * 8;
     unsigned tileY = ((unsigned)slot / (ATLAS_SIZE / 8)) * 8;
-    Tex3DS_SubTexture sub = {8, 8, tileX / (float)ATLAS_SIZE,
-        1.0f - tileY / (float)ATLAS_SIZE,
-        (tileX + 8) / (float)ATLAS_SIZE, 1.0f - (tileY + 8) / (float)ATLAS_SIZE};
+    const float in = TILE_INSET / ATLAS_SIZE;   /* hns944, as FastQuad */
+    Tex3DS_SubTexture sub = {8, 8, tileX / (float)ATLAS_SIZE + in,
+        1.0f - tileY / (float)ATLAS_SIZE - in,
+        (tileX + 8) / (float)ATLAS_SIZE - in, 1.0f - (tileY + 8) / (float)ATLAS_SIZE + in};
 
     if (++sStats.tiles >= MAX_DRAWS - 32)
     {
@@ -3618,7 +3622,7 @@ static void DrawSlotTinted(int slot, float x, float y, bool flipX, bool flipY, c
  * a mon shrinking or growing (sent out, evolving) otherwise.
  */
 #define AFFINE_TILE_OVERLAP 0.15f
-#define AFFINE_TILE_INSET 0.03f
+#define AFFINE_TILE_INSET TILE_INSET
 
 static void DrawSlotAffine(int slot, float x, float y)
 {
@@ -3958,8 +3962,10 @@ static void TileWalkSlot(bool batch, int slot, float x, float y, bool flipX, boo
 
             if (sDirectQueued == DIRECT_QUEUE) DirectBatchFlush();
             DirectCellPlace(slot, &tileX, &tileY, &flipX, &flipY);
-            float s0 = tileX / 1024.0f, s1 = (tileX + 8) / 1024.0f;
-            float t0 = 1.0f - tileY / 256.0f, t1 = 1.0f - (tileY + 8) / 256.0f;
+            /* hns944: inside the cell, as FastQuad. */
+            const float inS = TILE_INSET / 1024.0f, inT = TILE_INSET / 256.0f;
+            float s0 = tileX / 1024.0f + inS, s1 = (tileX + 8) / 1024.0f - inS;
+            float t0 = 1.0f - tileY / 256.0f - inT, t1 = 1.0f - (tileY + 8) / 256.0f + inT;
             FastVertex *v = sDirectQueue + sDirectQueued++ * 4;
             int ix = (int)x, iy = (int)y;
 
@@ -7403,8 +7409,14 @@ static void FastInit(void)
 static void FastQuad(FastVertex *v, int x, int y, int slot, bool flipX, bool flipY)
 {
     unsigned tileX = ((unsigned)slot % (ATLAS_SIZE / 8)) * 8, tileY = ((unsigned)slot / (ATLAS_SIZE / 8)) * 8;
-    float s0 = tileX / (float)ATLAS_SIZE, s1 = (tileX + 8) / (float)ATLAS_SIZE;
-    float t0 = 1.0f - tileY / (float)ATLAS_SIZE, t1 = 1.0f - (tileY + 8) / (float)ATLAS_SIZE;
+    /* hns944 (Cornsmut's photos, a handheld's Azahar above 1x): sampled a hair
+     * inside the tile (TILE_INSET). A pixel centre exactly on a mirrored
+     * cell's left edge reads the tile's far edge, which is the next slot's
+     * first column: thin dark lines beside the picture in a building's
+     * battle, on the mirrored columns only. */
+    const float in = TILE_INSET / ATLAS_SIZE;
+    float s0 = tileX / (float)ATLAS_SIZE + in, s1 = (tileX + 8) / (float)ATLAS_SIZE - in;
+    float t0 = 1.0f - tileY / (float)ATLAS_SIZE - in, t1 = 1.0f - (tileY + 8) / (float)ATLAS_SIZE + in;
 
     if (flipX) { float swap = s0; s0 = s1; s1 = swap; }
     if (flipY) { float swap = t0; t0 = t1; t1 = swap; }
