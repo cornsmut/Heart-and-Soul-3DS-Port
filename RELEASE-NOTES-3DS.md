@@ -46,22 +46,9 @@ The ROM is only read, never changed or sent anywhere. To update, install the new
 - **Emulators (Azahar, Manic EMU, Android handhelds):** VIVID COLORS in ENHANCEMENTS for dull screens; the bottom screen drawn by the graphics chip so it stays sharp when scaled up; the first start works in Manic EMU on iPhone.
 - **Fixed:** the stolen starter's Poké Ball no longer stays on the table in Elm's lab; no black flash backing out of a menu in fog, rain or shade; the Fly map and Pokégear bottom screen in Azahar; the name bar flickering under the Fly map; thin dark lines at the edges of the battle background in buildings, in emulators above 1x; the slot machine and roulette running slowly on an Old 3DS; the Pokémon Center staying on the top screen in the PC's Deposit Item; registered-item messages say Y, not SELECT; a character added to a scene off screen now appears when the scene ends; Azalea Town's west edge; field colours at some times of day.
 
-## Tested on
+## Bug reports
 
-- **Old 3DS XL, a build just before this one (hns940; this release is hns944, which adds the Fly map name bar and battle background line fixes):** the slot machine, the roulette and Voltorb Flip, each entered and left several times: about 55 to 60 frames a second in the slot machine and the roulette, and every way in and out faded cleanly.
-- **Azahar:** the Game Corner while it was being made.
-- A full playthrough has not been done yet.
-
-## Known issues
-
-- In a link battle, a Pokémon that changes form or copies another (Transform, Imposter) may not look the same on both consoles. Not yet tried.
-- A battle pauses for a few frames as it loads, while its background is read from the SD card.
-- On an Old 3DS with the slider down, a move with a large full-screen animation can still drop frames for under a second (in testing, between 1 frame in 500 and 1 in 100 over a battle), and the Fight menu can stall briefly the first time it opens.
-- On an Old 3DS with the 3D slider up, battles drop more frames (about 1 in 20), mostly as a battle starts and ends and during large move animations.
-- On an Old 3DS, single frames can also stall during the intro's slide.
-- With no `dspfirm.cdc` on the SD card the game is silent, and the title screen says so. Dump it with DSP1.
-
-For bug reports, attach `sdmc:/3ds/hns3ds/port.log`. The first start writes it by itself (and creates `debug.txt` if it fails, so the log stays on). For a problem later in the game, create an empty `sdmc:/3ds/hns3ds/debug.txt`, reproduce it and send the log.
+Attach `sdmc:/3ds/hns3ds/port.log`. The first start writes it by itself (and creates `debug.txt` if it fails, so the log stays on). For a problem later in the game, create an empty `sdmc:/3ds/hns3ds/debug.txt`, reproduce it and send the log.
 
 ## Credits
 
